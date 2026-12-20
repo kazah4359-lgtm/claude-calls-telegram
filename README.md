@@ -1,12 +1,16 @@
 # claude-calls-telegram
 
+<p>
+  <a href="https://t.me/abuz_ai"><img alt="Telegram @abuz_ai" src="https://img.shields.io/badge/Telegram-@abuz__ai-26A5E4?style=for-the-badge&logo=telegram&logoColor=white"></a>
+  <a href="https://www.youtube.com/@tropoklad"><img alt="YouTube @tropoklad" src="https://img.shields.io/badge/YouTube-@tropoklad-FF0000?style=for-the-badge&logo=youtube&logoColor=white"></a>
+  <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-green?style=for-the-badge">
+</p>
+
 Claude Code calls you on Telegram. Your phone rings with an ordinary Telegram call, you pick up,
 and the voice on the line is Claude Code's voice mode (`/voice call`) of the very session that
 dialed you, with all its context and tools.
 
 [English](#english) · [Русский](#русский)
-
-**Made by [Abuz AI](https://t.me/abuz_ai)** · Telegram [@abuz_ai](https://t.me/abuz_ai) · YouTube [@tropoklad](https://www.youtube.com/@tropoklad)
 
 ---
 
