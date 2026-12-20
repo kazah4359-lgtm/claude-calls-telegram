@@ -6,6 +6,8 @@ dialed you, with all its context and tools.
 
 [English](#english) · [Русский](#русский)
 
+**Made by [Abuz AI](https://t.me/abuz_ai)** · Telegram [@abuz_ai](https://t.me/abuz_ai) · YouTube [@tropoklad](https://www.youtube.com/@tropoklad)
+
 ---
 
 ## English
@@ -319,3 +321,7 @@ sudo chmod 440 /etc/sudoers.d/claude-type-into && sudo visudo -c
 ### Лицензия
 
 MIT, см. [LICENSE](LICENSE).
+
+---
+
+**Abuz AI** · Telegram: [t.me/abuz_ai](https://t.me/abuz_ai) (AI tools, free access, agents / ИИ-инструменты, халява, агенты) · YouTube: [@tropoklad](https://www.youtube.com/@tropoklad)
