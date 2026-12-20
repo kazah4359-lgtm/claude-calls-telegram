@@ -1,0 +1,321 @@
+# claude-calls-telegram
+
+Claude Code calls you on Telegram. Your phone rings with an ordinary Telegram call, you pick up,
+and the voice on the line is Claude Code's voice mode (`/voice call`) of the very session that
+dialed you, with all its context and tools.
+
+[English](#english) · [Русский](#русский)
+
+---
+
+## English
+
+### What it is
+
+- `call.py` places a private (P2P) Telegram call from a **user account** with
+  [Telethon](https://github.com/LonamiWebs/Telethon) and
+  [py-tgcalls](https://github.com/pytgcalls/pytgcalls).
+- Audio goes through two virtual PipeWire/PulseAudio null sinks:
+  - `claude_ear`: the caller's voice is played here, its monitor is Claude's microphone;
+  - `claude_mouth`: Claude speaks here, its monitor is what the other side hears.
+- `call.sh` creates the sinks, makes them the default devices, rings, and when the person picks up
+  types `/voice call` into the terminal of the Claude Code session (`type_into.py`, TIOCSTI via sudo).
+  When the call ends it types `/voice hangup`, unloads the sinks and restores your audio devices.
+
+**Demo.** You give Claude a long job and say "call me when it's done". Twenty minutes later your
+phone rings in Telegram. You pick up: "The migration finished, two tables had conflicts, want me to
+walk you through them?" You talk it over, give the next instruction, say bye, Claude hangs up and
+keeps working.
+
+### Requirements
+
+- Linux with PipeWire (`pipewire-pulse`) or PulseAudio, and `pactl`.
+- Python 3.10+.
+- Claude Code with voice mode that supports `/voice call` and `/voice hangup`.
+- Your own `api_id` / `api_hash` from <https://my.telegram.org> (API development tools).
+- A Telegram **user** account to call from (a second account or your own). A bot will not work:
+  bots cannot make private calls.
+- `sudo` and `sysctl dev.tty.legacy_tiocsti=1` for typing into Claude's terminal (read
+  [Security](#security) first).
+
+### Install
+
+```bash
+git clone https://github.com/<you>/claude-calls-telegram
+cd claude-calls-telegram
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env && chmod 600 .env   # then fill it in, see below
+.venv/bin/python login.py                # first Telethon login: phone, code, 2FA password
+```
+
+`login.py` creates `caller.session` (or whatever `TG_SESSION` says). It is a full login to the
+account: keep it private, it is already in `.gitignore`.
+
+Allow typing into the terminal (see [Security](#security) for what this means):
+
+```bash
+# 1. TIOCSTI is off by default since Linux 6.2
+echo 'dev.tty.legacy_tiocsti = 1' | sudo tee /etc/sysctl.d/90-tiocsti.conf
+sudo sysctl --system
+
+# 2. a root-owned copy of type_into.py, so nobody can edit what runs as root
+sudo install -o root -g root -m 0755 type_into.py /usr/local/libexec/claude-type-into.py
+
+# 3. passwordless sudo for exactly that script
+echo "$USER ALL=(root) NOPASSWD: /usr/bin/python3 -I /usr/local/libexec/claude-type-into.py *" |
+  sudo tee /etc/sudoers.d/claude-type-into
+sudo chmod 440 /etc/sudoers.d/claude-type-into && sudo visudo -c
+```
+
+and set `TYPE_INTO=/usr/local/libexec/claude-type-into.py` in `.env`.
+
+### `.env`
+
+| Variable | Meaning |
+|---|---|
+| `TG_API_ID`, `TG_API_HASH` | your app credentials from my.telegram.org |
+| `TG_SESSION` | Telethon session of the calling account, default `./caller` |
+| `CALL_TO` | who to call: numeric user id or `@username` |
+| `RING` | seconds to ring, default 45 |
+| `MAXLEN` | max call length in seconds, default 1800 |
+| `TYPE_WAIT` | seconds to wait for Claude to finish its turn before typing, default 20 |
+| `TYPE_INTO` | path of `type_into.py` to run with sudo, default the one in the repo |
+| `BEFORE_CALL`, `AFTER_CALL` | optional shell hooks, e.g. stop and restart another script that uses the same session |
+| `PY` | Python of the venv, default `.venv/bin/python` |
+
+Check the setup without calling anyone:
+
+```bash
+.venv/bin/python call.py --check
+```
+
+### Run
+
+From inside a Claude Code session (that is what the skill does):
+
+```bash
+./call.sh            # in the background; the session pid is found automatically
+./call.sh hangup     # hang up politely
+```
+
+From another terminal, pass the pid of the `claude` process: `./call.sh <CLAUDE_PID>`
+(the one that has `~/.claude/sessions/<pid>.json`).
+
+Output, one event per line: `CALLING`, `ANSWERED`, `ENDED <reason>`, `call finished`.
+`ENDED no-answer` means nobody picked up. Errors of `call.py` go to `call.err`.
+
+### Use it as a skill
+
+Copy [`examples/SKILL.md`](examples/SKILL.md) to `~/.claude/skills/call-me/SKILL.md`, replace
+`/path/to/claude-calls-telegram` with the real path, and tell Claude "call me when you're done".
+The skill tells Claude to start `call.sh` in the background and **end its turn immediately**.
+
+### Limitations and gotchas
+
+- **Call only after Claude's turn ends.** `/voice call` is typed into the terminal; while Claude
+  is still working it only waits in the queue and the person hears silence. `type_into.py` waits
+  up to `TYPE_WAIT` seconds for the session to become idle, then queues anyway.
+- **Voice mode does not stop when the Telegram call ends.** It would keep talking through your
+  speakers and listening to your microphone. `call.sh` types `/voice hangup` after every answered
+  call; if that fails, run it by hand.
+- **Unload, don't just switch back.** While the sinks exist, WirePlumber may keep your microphone on
+  `claude_ear.monitor` even after the default source is restored. `call.sh` unloads the modules on
+  exit. If it was killed with `-9`, run
+  `pactl list short modules | grep claude_` and `pactl unload-module <id>`.
+- During the call the virtual sinks are your default devices: any other sound your machine plays
+  goes into the call.
+- One Telethon session cannot be used by two running processes. If another script uses the same
+  account, stop it in `BEFORE_CALL` and start it again in `AFTER_CALL`, or create a second session
+  with `login.py` and a different `TG_SESSION`.
+- A numeric `CALL_TO` must be resolvable: the person should be in the account's contacts or recent
+  chats. `@username` always works. The callee's privacy settings ("Who can call me") can block calls.
+- The voice assistant in the call does not see instructions you wrote as text before the call
+  (language, role, topics to avoid). It may also claim it "cannot make calls"; it is on one.
+- A second `/voice call` during a live call answers "Already on a call", that is harmless.
+- Linux only (TIOCSTI, PipeWire/PulseAudio).
+
+### Security
+
+- **TIOCSTI** pushes bytes into a terminal's input as if they were typed. Linux 6.2 disabled it by
+  default (`dev.tty.legacy_tiocsti=0`) because it is a classic privilege-escalation trick: a program
+  running in your terminal, for example after `su` or inside a sandbox, can inject commands into the
+  shell that started it. Setting `legacy_tiocsti=1` brings that back for every process on the
+  machine. Only do it on a single-user machine you control, and set it back to `0` if you stop using
+  this project.
+- **sudo** is needed because the Claude session's terminal is not the controlling terminal of
+  `call.sh`. The sudoers rule above lets your user run one script as root. Anything running as your
+  user, including Claude itself, can use it to type into your Claude sessions, which could also
+  answer Claude's own permission prompts. That is why the rule points at a **root-owned copy**, and
+  why `type_into.py`:
+  - only types into terminals owned by the user who ran sudo;
+  - only types into processes that are Claude Code sessions (`~/.claude/sessions/<pid>.json`);
+  - never types while the session is waiting on a prompt.
+- **The voice on the call is your Claude Code session** with all its access: files, shell, tools,
+  secrets it can read. Whoever is on the line can ask it to do things. Call only yourself or people
+  you fully trust with that session.
+- **Do not call strangers.** Unsolicited automated calls are spam, break Telegram's Terms of Service
+  and will get the account limited or banned. `CALL_TO` is meant to be you.
+- Keep `.env` and `*.session` private: the session file is a full login to the Telegram account.
+
+### License
+
+MIT, see [LICENSE](LICENSE).
+
+---
+
+## Русский
+
+### Что это
+
+Claude Code звонит вам в Telegram. Телефон звонит обычным звонком Telegram, вы берёте трубку, и в
+трубке голосовой режим Claude Code (`/voice call`) той самой сессии, которая вам позвонила, со всем
+её контекстом и инструментами.
+
+- `call.py` делает личный (P2P) звонок Telegram с **пользовательского аккаунта** через Telethon и
+  py-tgcalls.
+- Звук идёт через два виртуальных null-sink'а PipeWire/PulseAudio:
+  - `claude_ear`: сюда играет голос собеседника, его монитор служит микрофоном Claude;
+  - `claude_mouth`: сюда говорит Claude, его монитор слышит собеседник.
+- `call.sh` создаёт эти устройства, ставит их по умолчанию и звонит. Когда собеседник берёт трубку,
+  скрипт впечатывает `/voice call` в терминал сессии Claude Code (`type_into.py`, TIOCSTI через sudo).
+  Когда звонок кончился, впечатывает `/voice hangup`, выгружает устройства и возвращает ваш звук.
+
+**Демо.** Вы даёте Claude долгую задачу и говорите: «позвони, когда закончишь». Через двадцать минут
+звонит Telegram. Берёте трубку: «Миграция прошла, в двух таблицах конфликты, рассказать?» Обсуждаете,
+даёте следующую задачу, прощаетесь, Claude кладёт трубку и работает дальше.
+
+### Требования
+
+- Linux с PipeWire (`pipewire-pulse`) или PulseAudio и `pactl`.
+- Python 3.10+.
+- Claude Code с голосовым режимом, где есть `/voice call` и `/voice hangup`.
+- Свои `api_id` / `api_hash` с <https://my.telegram.org> (API development tools).
+- **Пользовательский** аккаунт Telegram, с которого звонить (второй или свой). Бот не подойдёт:
+  боты не умеют личные звонки.
+- `sudo` и `sysctl dev.tty.legacy_tiocsti=1`, чтобы печатать в терминал Claude (сначала прочитайте
+  раздел «Безопасность»).
+
+### Установка
+
+```bash
+git clone https://github.com/<you>/claude-calls-telegram
+cd claude-calls-telegram
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env && chmod 600 .env   # заполнить, см. ниже
+.venv/bin/python login.py                # первый вход Telethon: номер, код, пароль 2FA
+```
+
+`login.py` создаёт `caller.session` (или имя из `TG_SESSION`). Это полноценный вход в аккаунт:
+держите файл при себе, он уже в `.gitignore`.
+
+Разрешить печать в терминал (что это значит, см. «Безопасность»):
+
+```bash
+# 1. TIOCSTI выключен по умолчанию с Linux 6.2
+echo 'dev.tty.legacy_tiocsti = 1' | sudo tee /etc/sysctl.d/90-tiocsti.conf
+sudo sysctl --system
+
+# 2. копия type_into.py, принадлежащая root, чтобы никто не правил то, что идёт от root
+sudo install -o root -g root -m 0755 type_into.py /usr/local/libexec/claude-type-into.py
+
+# 3. sudo без пароля ровно для этого скрипта
+echo "$USER ALL=(root) NOPASSWD: /usr/bin/python3 -I /usr/local/libexec/claude-type-into.py *" |
+  sudo tee /etc/sudoers.d/claude-type-into
+sudo chmod 440 /etc/sudoers.d/claude-type-into && sudo visudo -c
+```
+
+и в `.env` прописать `TYPE_INTO=/usr/local/libexec/claude-type-into.py`.
+
+### `.env`
+
+| Переменная | Что это |
+|---|---|
+| `TG_API_ID`, `TG_API_HASH` | ключи вашего приложения с my.telegram.org |
+| `TG_SESSION` | сессия Telethon звонящего аккаунта, по умолчанию `./caller` |
+| `CALL_TO` | кому звонить: числовой id или `@username` |
+| `RING` | сколько секунд звонить, по умолчанию 45 |
+| `MAXLEN` | потолок разговора в секундах, по умолчанию 1800 |
+| `TYPE_WAIT` | сколько секунд ждать конца хода Claude перед печатью, по умолчанию 20 |
+| `TYPE_INTO` | путь к `type_into.py` для sudo, по умолчанию тот, что в репозитории |
+| `BEFORE_CALL`, `AFTER_CALL` | необязательные команды до и после звонка, например погасить и снова поднять другой скрипт на той же сессии |
+| `PY` | Python из venv, по умолчанию `.venv/bin/python` |
+
+Проверить настройку без звонка:
+
+```bash
+.venv/bin/python call.py --check
+```
+
+### Запуск
+
+Из сессии Claude Code (так делает скилл):
+
+```bash
+./call.sh            # фоном; PID сессии скрипт найдёт сам
+./call.sh hangup     # положить трубку по-человечески
+```
+
+Из другого терминала передайте PID процесса `claude`: `./call.sh <CLAUDE_PID>`
+(того, у которого есть `~/.claude/sessions/<pid>.json`).
+
+Вывод, по событию в строке: `CALLING`, `ANSWERED`, `ENDED <причина>`, `call finished`.
+`ENDED no-answer` значит, что трубку не взяли. Ошибки `call.py` пишутся в `call.err`.
+
+### Подключить скиллом
+
+Скопируйте [`examples/SKILL.md`](examples/SKILL.md) в `~/.claude/skills/call-me/SKILL.md`, замените
+`/path/to/claude-calls-telegram` на настоящий путь и скажите Claude «позвони, когда закончишь».
+Скилл велит Claude запустить `call.sh` фоном и **сразу закончить ход**.
+
+### Ограничения и грабли
+
+- **Звонок только после конца хода Claude.** `/voice call` впечатывается в терминал; пока Claude
+  работает, команда стоит в очереди, а собеседник слышит тишину. `type_into.py` ждёт до
+  `TYPE_WAIT` секунд, пока сессия освободится, потом всё равно ставит команду в очередь.
+- **Голосовой режим сам не выключается, когда звонок в Telegram кончился.** Он продолжит говорить
+  в колонки и слушать микрофон. `call.sh` после каждого состоявшегося звонка впечатывает
+  `/voice hangup`; не вышло, наберите сами.
+- **Выгружать, а не просто переключать.** Пока устройства загружены, WirePlumber может держать
+  микрофон на `claude_ear.monitor`, даже если умолчание вернули. `call.sh` на выходе выгружает модули.
+  Если скрипт убили через `-9`: `pactl list short modules | grep claude_` и
+  `pactl unload-module <id>`.
+- Во время звонка виртуальные устройства стоят по умолчанию: любой другой звук машины уходит в звонок.
+- Одну сессию Telethon не могут держать два запущенных процесса. Если на том же аккаунте работает
+  другой скрипт, гасите его в `BEFORE_CALL` и поднимайте в `AFTER_CALL`, или заведите вторую сессию
+  через `login.py` с другим `TG_SESSION`.
+- Числовой `CALL_TO` должен находиться: человек в контактах аккаунта или в недавних чатах.
+  `@username` работает всегда. Настройки приватности собеседника («Кто может мне звонить») могут
+  запретить звонок.
+- Голосовой помощник в звонке не видит указаний, написанных текстом до звонка (язык, роль,
+  запретные темы). Ещё он может сказать «позвонить не могу»: это неправда, он уже в звонке.
+- Повторный `/voice call` при живом разговоре отвечает «Already on a call», это не страшно.
+- Только Linux (TIOCSTI, PipeWire/PulseAudio).
+
+### Безопасность
+
+- **TIOCSTI** подкладывает байты во ввод терминала, как будто их набрали с клавиатуры. С Linux 6.2
+  он выключен по умолчанию (`dev.tty.legacy_tiocsti=0`): это классический способ повысить права.
+  Программа в вашем терминале, например после `su` или в песочнице, может впечатать команды в
+  оболочку, которая её запустила. `legacy_tiocsti=1` возвращает эту возможность всем процессам
+  машины. Включайте только на своей однопользовательской машине и верните `0`, если проект больше
+  не нужен.
+- **sudo** нужен, потому что терминал сессии Claude не управляющий терминал `call.sh`. Правило
+  sudoers выше даёт вашему пользователю запускать один скрипт от root. Всё, что работает от вашего
+  пользователя, включая самого Claude, сможет печатать в ваши сессии Claude, а значит и отвечать на
+  его же запросы разрешений. Поэтому правило указывает на **копию, принадлежащую root**, а
+  `type_into.py`:
+  - печатает только в терминалы пользователя, который вызвал sudo;
+  - только в процессы, которые являются сессиями Claude Code (`~/.claude/sessions/<pid>.json`);
+  - никогда не печатает, пока сессия ждёт ответа на запрос.
+- **Голос в трубке и есть ваша сессия Claude Code** со всеми её доступами: файлы, оболочка,
+  инструменты, секреты, которые она может прочитать. Кто на линии, тот может попросить её что-то
+  сделать. Звоните только себе или людям, которым доверяете эту сессию.
+- **Не звоните незнакомым.** Непрошеные автоматические звонки это спам и нарушение условий Telegram,
+  аккаунт ограничат или забанят. `CALL_TO` задуман как вы сами.
+- Держите `.env` и `*.session` при себе: файл сессии даёт полный вход в аккаунт Telegram.
+
+### Лицензия
+
+MIT, см. [LICENSE](LICENSE).
