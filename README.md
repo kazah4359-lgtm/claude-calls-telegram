@@ -6,11 +6,11 @@
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-green?style=for-the-badge">
 </p>
 
-Claude Code calls you on Telegram. Your phone rings with an ordinary Telegram call, you pick up,
-and the voice on the line is Claude Code's voice mode (`/voice call`) of the very session that
-dialed you, with all its context and tools.
+Claude Code or Google Antigravity CLI (`agy` / Gemini Live) calls you on Telegram. Your phone rings
+with an ordinary Telegram call, you pick up, and the voice on the line is your live agent session,
+with all its context and tools.
 
-[English](#english) · [Русский](#русский)
+[English](#english) · [Google Antigravity / Gemini Live (EN)](#google-antigravity-cli-gemini-live) · [Русский](#русский) · [Google Antigravity / Gemini Live (RU)](#google-antigravity-cli-gemini-live-1)
 
 ---
 
@@ -163,6 +163,27 @@ The skill tells Claude to start `call.sh` in the background and **end its turn i
 - **Do not call strangers.** Unsolicited automated calls are spam, break Telegram's Terms of Service
   and will get the account limited or banned. `CALL_TO` is meant to be you.
 - Keep `.env` and `*.session` private: the session file is a full login to the Telegram account.
+
+### Google Antigravity CLI (Gemini Live)
+
+The [`antigravity/`](antigravity/) directory adds standalone support for **Google Antigravity CLI (`agy` `/voice live`, powered by Gemini Live)** without touching the Claude Code setup:
+
+- **No `sudo`, no `TIOCSTI`**: [`antigravity/pty_bridge.py`](antigravity/pty_bridge.py) spawns `agy` inside its own PTY and bridges audio via `agy_ear` / `agy_mouth` null sinks.
+- **Fast replies**: launches `agy` with `--model gemini-helium --effort low` by default (does not overwrite your global `agy` settings).
+- **Call-aware priming + custom agent**: runs a short priming turn while the phone is ringing so Gemini Live knows it is on a Telegram call (and won't tell you to click a "gear icon"). Copy [`antigravity/examples/agent.md`](antigravity/examples/agent.md) to `~/.gemini/config/agents/tg-call/agent.md` and [`antigravity/examples/SKILL.md`](antigravity/examples/SKILL.md) to `~/.gemini/config/skills/agy-call/SKILL.md`.
+- **Live mid-call voice switching**: run [`antigravity/ctl.sh`](antigravity/ctl.sh) (or ask the agent during the call!) to switch among the 9 Gemini Live voices (`Arlo`, `Finn`, `Gero`, `Olin`, `Fola`, `Lora`, `Cleo`, `Tari`, `Neno`), playback speed, volume, or full-duplex barge-in. When switching speakers mid-call, `pty_bridge.py` seamlessly bounces `/voice stop` -> `/voice live` (~1.5 s) without dropping the Telegram call.
+- **Auto-hangup**: when voice chat ends (`Stopped voice chat`), the bridge sends `SIGINT` to `call.py` for a polite `leave_call`.
+
+Quick start (reuses the repo's `.venv`, `.env`, and `caller.session`):
+
+```bash
+cp antigravity/.env.example antigravity/.env   # optional overrides (voice, speed, model, prompt)
+./antigravity/call.sh --check                  # verify credentials, session, audio
+./antigravity/call.sh --dry-run                # test agy /voice live without dialing
+./antigravity/call.sh                          # place a Telegram voice call
+./antigravity/ctl.sh speaker Finn              # switch voice live mid-call
+./antigravity/call.sh hangup                   # hang up politely
+```
 
 ### License
 
@@ -321,6 +342,27 @@ sudo chmod 440 /etc/sudoers.d/claude-type-into && sudo visudo -c
 - **Не звоните незнакомым.** Непрошеные автоматические звонки это спам и нарушение условий Telegram,
   аккаунт ограничат или забанят. `CALL_TO` задуман как вы сами.
 - Держите `.env` и `*.session` при себе: файл сессии даёт полный вход в аккаунт Telegram.
+
+### Google Antigravity CLI (Gemini Live)
+
+В папке [`antigravity/`](antigravity/) добавлена полностью независимая поддержка **Google Antigravity CLI (`agy` `/voice live` на базе Gemini Live)** — контур Claude Code не затронут:
+
+- **Без `sudo` и `TIOCSTI`**: [`antigravity/pty_bridge.py`](antigravity/pty_bridge.py) запускает `agy` прямо в собственном PTY и прокидывает звук через отдельные null-sink'и `agy_ear` / `agy_mouth`.
+- **Быстрые ответы**: по умолчанию запускает `agy` с `--model gemini-helium --effort low` (глобальный дефолт `agy` не меняется).
+- **Контекст звонка и кастомный агент**: пока идёт гудок, делает короткий прайминг, чтобы Gemini Live понимал, что это звонок в Telegram (и не отправлял в «шестерёнку настроек»). Скопируйте [`antigravity/examples/agent.md`](antigravity/examples/agent.md) в `~/.gemini/config/agents/tg-call/agent.md`, а [`antigravity/examples/SKILL.md`](antigravity/examples/SKILL.md) в `~/.gemini/config/skills/agy-call/SKILL.md`.
+- **Смена голоса прямо во время разговора**: через [`antigravity/ctl.sh`](antigravity/ctl.sh) (или просто попросив агента голосом) можно на лету менять любой из 9 голосов Gemini Live (`Arlo`, `Finn`, `Gero`, `Olin`, `Fola`, `Lora`, `Cleo`, `Tari`, `Neno`), скорость, громкость и full-duplex. При смене голоса мост сам бесшовно перезапускает `/voice stop` -> `/voice live` (~1.5 сек), не сбрасывая звонок в Telegram.
+- **Автосброс**: когда голосовой чат завершается (`Stopped voice chat`), мост сам отправляет `SIGINT` в `call.py` для вежливого `leave_call`.
+
+Быстрый старт (переиспользует `.venv`, `.env` и `caller.session` из корня репозитория):
+
+```bash
+cp antigravity/.env.example antigravity/.env   # опционально: голос, скорость, модель, язык прайминга
+./antigravity/call.sh --check                  # проверить ключи, сессию и аудио
+./antigravity/call.sh --dry-run                # тест agy /voice live без звонка в Telegram
+./antigravity/call.sh                          # позвонить в Telegram
+./antigravity/ctl.sh speaker Finn              # сменить голос прямо во время звонка
+./antigravity/call.sh hangup                   # вежливо положить трубку
+```
 
 ### Лицензия
 

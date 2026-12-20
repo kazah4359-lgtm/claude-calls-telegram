@@ -5,3 +5,5 @@
 __pycache__/
 call.err
 .call.pid
+agy.log
+.ctl/
