@@ -41,7 +41,7 @@ keeps working.
 ### Install
 
 ```bash
-git clone https://github.com/<you>/claude-calls-telegram
+git clone https://github.com/kazah4359-lgtm/claude-calls-telegram
 cd claude-calls-telegram
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
@@ -199,7 +199,7 @@ Claude Code звонит вам в Telegram. Телефон звонит обы�
 ### Установка
 
 ```bash
-git clone https://github.com/<you>/claude-calls-telegram
+git clone https://github.com/kazah4359-lgtm/claude-calls-telegram
 cd claude-calls-telegram
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
