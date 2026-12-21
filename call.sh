@@ -14,6 +14,8 @@
 # `/voice hangup` when the call ends (Claude's voice mode does not stop by itself),
 # then unload the sinks and restore the previous default devices.
 set -u
+# macOS has neither PipeWire nor /proc: the Mac version does the same job (README, macOS)
+if [ "$(uname -s)" = Darwin ]; then exec "$(dirname "$0")/macos/call.sh" "$@"; fi
 shopt -s lastpipe
 cd "$(dirname "$0")" || exit 1
 DIR=$PWD

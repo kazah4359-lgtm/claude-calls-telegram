@@ -10,7 +10,7 @@ Claude Code or Google Antigravity CLI (`agy` / Gemini Live) calls you on Telegra
 with an ordinary Telegram call, you pick up, and the voice on the line is your live agent session,
 with all its context and tools.
 
-[English](#english) · [Windows (EN)](#windows) · [Google Antigravity / Gemini Live (EN)](#google-antigravity-cli-gemini-live) · [Русский](#русский) · [Windows (RU)](#windows-1) · [Google Antigravity / Gemini Live (RU)](#google-antigravity-cli-gemini-live-1)
+[English](#english) · [Windows (EN)](#windows) · [macOS (EN)](#macos) · [Google Antigravity / Gemini Live (EN)](#google-antigravity-cli-gemini-live) · [Русский](#русский) · [Windows (RU)](#windows-1) · [macOS (RU)](#macos-1) · [Google Antigravity / Gemini Live (RU)](#google-antigravity-cli-gemini-live-1)
 
 ---
 
@@ -35,7 +35,8 @@ keeps working.
 
 ### Requirements
 
-- Linux with PipeWire (`pipewire-pulse`) or PulseAudio, and `pactl`.
+- Linux with PipeWire (`pipewire-pulse`) or PulseAudio, and `pactl`. For a Mac see [macOS](#macos),
+  for Windows see [Windows](#windows).
 - Python 3.10+.
 - Claude Code with voice mode that supports `/voice call` and `/voice hangup`.
 - Your own `api_id` / `api_hash` from <https://my.telegram.org> (API development tools).
@@ -139,7 +140,8 @@ The skill tells Claude to start `call.sh` in the background and **end its turn i
 - The voice assistant in the call does not see instructions you wrote as text before the call
   (language, role, topics to avoid). It may also claim it "cannot make calls"; it is on one.
 - A second `/voice call` during a live call answers "Already on a call", that is harmless.
-- `call.sh` is Linux only (TIOCSTI, PipeWire/PulseAudio). On Windows use [`windows/`](#windows).
+- `call.sh` needs Linux (TIOCSTI, PipeWire/PulseAudio); on a Mac it hands over to [`macos/`](#macos).
+  On Windows use [`windows/`](#windows).
 
 ### Security
 
@@ -205,6 +207,69 @@ Gotchas on Windows:
 - The Security notes above still hold, except the TIOCSTI and sudo parts: anything running as your
   Windows user can type into your own console windows anyway.
 
+### macOS
+
+Experimental. The same call, without PipeWire, `sudo` or TIOCSTI. On a Mac `./call.sh` hands over
+to [`macos/call.py`](macos/call.py), so the commands and the skill stay the same. For the length of
+the call it makes two BlackHole devices your default output and input, and types `/voice call` into
+Claude Code through a small terminal wrapper, [`macos/claude.sh`](macos/claude.sh). No sudo, no
+Accessibility permission and no system settings are needed.
+
+```
+Claude speaks  -> BlackHole 2ch (output)  -> BlackHole 2ch (input)  -> microphone of the Telegram call
+Telegram plays -> BlackHole 16ch (output) -> BlackHole 16ch (input) -> Claude's microphone
+```
+
+Requirements: a Mac with Apple silicon (M1 or newer) and macOS 14 Sonoma or newer, because the
+call library (ntgcalls) ships ready builds only for those; Python 3.10+; [Homebrew](https://brew.sh).
+
+1. Install the two audio devices and the tool that switches them, then reboot (or log out and in):
+   ```bash
+   brew install blackhole-2ch blackhole-16ch switchaudio-osx python@3.12
+   ```
+   Homebrew asks for your Mac password to install the audio drivers. Any other pair of loopback
+   devices works too, set their names in `.env` (`MAC_PLAYBACK`,
+   `MOUTH_DEVICE`, `EAR_DEVICE`, `MAC_RECORDING`, see `.env.example`).
+2. Install, in Terminal:
+   ```bash
+   git clone https://github.com/kazah4359-lgtm/claude-calls-telegram
+   cd claude-calls-telegram
+   python3.12 -m venv .venv
+   .venv/bin/pip install -r requirements.txt
+   cp .env.example .env && chmod 600 .env   # fill it in, the same way as on Linux
+   .venv/bin/python login.py
+   ```
+3. Start Claude Code through the wrapper. The easiest way is an alias in `~/.zshrc`, then open a
+   new terminal window and start `claude` as usual:
+   ```bash
+   echo "alias claude='$PWD/macos/claude.sh'" >> ~/.zshrc
+   ```
+   The wrapper runs the real `claude` in its own terminal and passes everything through, so
+   nothing changes for you. It works in Terminal, iTerm2, Ghostty, Warp and the terminal of
+   VS Code or Cursor. A session started without it cannot be called into.
+4. Check, without calling anyone: `macos/call.sh --check` (from a Claude Code session it also checks
+   the wrapper). If a device is not found, `macos/call.sh --list-devices` prints the names to put in
+   `.env`.
+5. Call from a Claude Code session: `./call.sh` in the background, `./call.sh hangup` to hang up,
+   exactly as on Linux. The skill [`examples/SKILL.md`](examples/SKILL.md) works unchanged.
+
+Gotchas on macOS:
+
+- The first call may show "Terminal would like to access the microphone" (or iTerm2, VS Code...).
+  Allow it: both Claude's voice mode and the Telegram call listen through that app. If you said no
+  earlier, turn it on in System Settings, Privacy & Security, Microphone.
+- During the call the BlackHole devices are your default output and input, so other sounds of the
+  Mac (music, videos) go into the call. Alert sounds stay on your speakers. If the script was killed
+  and your speakers or microphone are still BlackHole, run `macos/call.sh restore`.
+- Intel Macs and macOS 13 or older: there is no ready build of ntgcalls, `pip install` will try to
+  compile it and most likely fail.
+- How typing works: the wrapper keeps a pipe `~/.claude-calls/<pid>.fifo`, readable and writable by
+  your user only; what is written there arrives in Claude Code as keyboard input. The Security notes
+  above still hold, except the TIOCSTI and sudo parts: anything running as your Mac user can type
+  into your wrapped Claude sessions through it, which is no more than it can do to your terminal
+  anyway.
+- The Antigravity (`agy`) part is still Linux only.
+
 ### Google Antigravity CLI (Gemini Live)
 
 The [`antigravity/`](antigravity/) directory adds standalone support for **Google Antigravity CLI (`agy` `/voice live`, powered by Gemini Live)** without touching the Claude Code setup:
@@ -255,7 +320,8 @@ Claude Code звонит вам в Telegram. Телефон звонит обы�
 
 ### Требования
 
-- Linux с PipeWire (`pipewire-pulse`) или PulseAudio и `pactl`.
+- Linux с PipeWire (`pipewire-pulse`) или PulseAudio и `pactl`. Для Мака см. [macOS](#macos-1),
+  для Windows см. [Windows](#windows-1).
 - Python 3.10+.
 - Claude Code с голосовым режимом, где есть `/voice call` и `/voice hangup`.
 - Свои `api_id` / `api_hash` с <https://my.telegram.org> (API development tools).
@@ -359,7 +425,8 @@ sudo chmod 440 /etc/sudoers.d/claude-type-into && sudo visudo -c
 - Голосовой помощник в звонке не видит указаний, написанных текстом до звонка (язык, роль,
   запретные темы). Ещё он может сказать «позвонить не могу»: это неправда, он уже в звонке.
 - Повторный `/voice call` при живом разговоре отвечает «Already on a call», это не страшно.
-- `call.sh` только для Linux (TIOCSTI, PipeWire/PulseAudio). На Windows есть [`windows/`](#windows-1).
+- `call.sh` рассчитан на Linux (TIOCSTI, PipeWire/PulseAudio); на Маке он передаёт работу
+  [`macos/`](#macos-1). На Windows есть [`windows/`](#windows-1).
 
 ### Безопасность
 
@@ -424,6 +491,69 @@ Telegram играет   -> CABLE-A Input  -> CABLE-A Output -> микрофон 
   `windows\call.cmd restore`.
 - Раздел «Безопасность» выше в силе, кроме частей про TIOCSTI и sudo: всё, что работает от вашего
   пользователя Windows, и так может печатать в ваши консольные окна.
+
+### macOS
+
+Экспериментально. Тот же звонок, но без PipeWire, `sudo` и TIOCSTI. На Маке `./call.sh` сам передаёт
+работу [`macos/call.py`](macos/call.py), поэтому команды и скилл те же. На время звонка скрипт делает
+два устройства BlackHole выходом и входом звука по умолчанию и впечатывает `/voice call` в Claude Code
+через маленькую обёртку терминала [`macos/claude.sh`](macos/claude.sh). Не нужны ни sudo, ни
+разрешение «Универсальный доступ», ни системные настройки.
+
+```
+Claude говорит    -> BlackHole 2ch (выход)  -> BlackHole 2ch (вход)  -> микрофон звонка Telegram
+Telegram играет   -> BlackHole 16ch (выход) -> BlackHole 16ch (вход) -> микрофон Claude
+```
+
+Требования: Мак на Apple silicon (M1 и новее) и macOS 14 Sonoma или новее, потому что библиотека
+звонков (ntgcalls) выпускает готовые сборки только под них; Python 3.10+; [Homebrew](https://brew.sh).
+
+1. Поставьте два аудиоустройства и программу, которая их переключает, и перезагрузитесь (или выйдите
+   из учётной записи и зайдите снова):
+   ```bash
+   brew install blackhole-2ch blackhole-16ch switchaudio-osx python@3.12
+   ```
+   Для установки аудиодрайверов Homebrew спросит пароль от Мака. Подойдёт и любая другая пара
+   петлевых устройств, впишите их имена в `.env` (`MAC_PLAYBACK`,
+   `MOUTH_DEVICE`, `EAR_DEVICE`, `MAC_RECORDING`, см. `.env.example`).
+2. Установка в Терминале:
+   ```bash
+   git clone https://github.com/kazah4359-lgtm/claude-calls-telegram
+   cd claude-calls-telegram
+   python3.12 -m venv .venv
+   .venv/bin/pip install -r requirements.txt
+   cp .env.example .env && chmod 600 .env   # заполнить, так же как на Linux
+   .venv/bin/python login.py
+   ```
+3. Запускайте Claude Code через обёртку. Проще всего добавить псевдоним в `~/.zshrc`, открыть новое
+   окно терминала и запускать `claude` как обычно:
+   ```bash
+   echo "alias claude='$PWD/macos/claude.sh'" >> ~/.zshrc
+   ```
+   Обёртка запускает настоящий `claude` в собственном терминале и пропускает всё насквозь, для вас
+   ничего не меняется. Работает в Терминале, iTerm2, Ghostty, Warp и терминале VS Code или Cursor.
+   В сессию, запущенную без обёртки, позвонить не получится.
+4. Проверка без звонка: `macos/call.sh --check` (из сессии Claude Code заодно проверит обёртку).
+   Если устройство не нашлось, `macos/call.sh --list-devices` покажет имена, которые вписать в `.env`.
+5. Звонок из сессии Claude Code: `./call.sh` фоном, `./call.sh hangup` чтобы положить трубку, ровно
+   как на Linux. Скилл [`examples/SKILL.md`](examples/SKILL.md) работает без изменений.
+
+Грабли на macOS:
+
+- При первом звонке может выскочить «Терминал запрашивает доступ к микрофону» (или iTerm2, VS Code...).
+  Разрешите: и голосовой режим Claude, и звонок Telegram слушают через это приложение. Если раньше
+  запретили, включите в Системных настройках, «Конфиденциальность и безопасность», «Микрофон».
+- Во время звонка BlackHole стоит выходом и входом по умолчанию, и любой другой звук Мака (музыка,
+  видео) уходит в звонок. Системные звуки остаются в колонках. Если скрипт убили, а колонки или
+  микрофон так и остались BlackHole, запустите `macos/call.sh restore`.
+- Маки на Intel и macOS 13 и старше: готовой сборки ntgcalls нет, `pip install` попробует собрать её
+  сам и, скорее всего, не сможет.
+- Как работает печать: обёртка держит канал `~/.claude-calls/<pid>.fifo`, доступный только вашему
+  пользователю; что туда записано, приходит в Claude Code как ввод с клавиатуры. Раздел «Безопасность»
+  выше в силе, кроме частей про TIOCSTI и sudo: всё, что работает от вашего пользователя Mac, сможет
+  через канал печатать в ваши сессии Claude под обёрткой, но оно и так может делать это с вашим
+  терминалом.
+- Часть для Antigravity (`agy`) пока только для Linux.
 
 ### Google Antigravity CLI (Gemini Live)
 
