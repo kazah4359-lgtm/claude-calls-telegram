@@ -10,7 +10,7 @@ Claude Code or Google Antigravity CLI (`agy` / Gemini Live) calls you on Telegra
 with an ordinary Telegram call, you pick up, and the voice on the line is your live agent session,
 with all its context and tools.
 
-[English](#english) · [Google Antigravity / Gemini Live (EN)](#google-antigravity-cli-gemini-live) · [Русский](#русский) · [Google Antigravity / Gemini Live (RU)](#google-antigravity-cli-gemini-live-1)
+[English](#english) · [Windows (EN)](#windows) · [Google Antigravity / Gemini Live (EN)](#google-antigravity-cli-gemini-live) · [Русский](#русский) · [Windows (RU)](#windows-1) · [Google Antigravity / Gemini Live (RU)](#google-antigravity-cli-gemini-live-1)
 
 ---
 
@@ -139,7 +139,7 @@ The skill tells Claude to start `call.sh` in the background and **end its turn i
 - The voice assistant in the call does not see instructions you wrote as text before the call
   (language, role, topics to avoid). It may also claim it "cannot make calls"; it is on one.
 - A second `/voice call` during a live call answers "Already on a call", that is harmless.
-- Linux only (TIOCSTI, PipeWire/PulseAudio).
+- `call.sh` is Linux only (TIOCSTI, PipeWire/PulseAudio). On Windows use [`windows/`](#windows).
 
 ### Security
 
@@ -163,6 +163,47 @@ The skill tells Claude to start `call.sh` in the background and **end its turn i
 - **Do not call strangers.** Unsolicited automated calls are spam, break Telegram's Terms of Service
   and will get the account limited or banned. `CALL_TO` is meant to be you.
 - Keep `.env` and `*.session` private: the session file is a full login to the Telegram account.
+
+### Windows
+
+Experimental. The same call, without PipeWire, `sudo` or TIOCSTI: [`windows/call.py`](windows/call.py)
+switches the Windows default devices to two virtual audio cables for the length of the call and
+types `/voice call` into Claude Code's console window with `WriteConsoleInput`
+([`windows/type_into.py`](windows/type_into.py)). No administrator rights are needed.
+
+```
+Claude speaks  -> CABLE Input    -> CABLE Output   -> microphone of the Telegram call
+Telegram plays -> CABLE-A Input  -> CABLE-A Output -> Claude's microphone
+```
+
+1. Install two virtual cables from VB-Audio (<https://vb-audio.com/Cable/>): **VB-CABLE** and
+   **VB-CABLE A+B**, and reboot. Any other pair of cables works too, set their names in `.env`
+   (`WIN_PLAYBACK`, `MOUTH_DEVICE`, `EAR_DEVICE`, `WIN_RECORDING`, see `.env.example`).
+2. Install, in PowerShell or cmd (Python 3.10+ from python.org):
+   ```
+   git clone https://github.com/kazah4359-lgtm/claude-calls-telegram
+   cd claude-calls-telegram
+   py -m venv .venv
+   .venv\Scripts\pip install -r requirements.txt
+   copy .env.example .env
+   .venv\Scripts\python login.py
+   ```
+   Fill in `.env` before `login.py`, the same way as on Linux.
+3. Check, without calling anyone: `windows\call.cmd --check`. If a device is not found,
+   `windows\call.cmd --list-devices` prints the names to put in `.env`.
+4. Call from a Claude Code session (Claude Code runs commands in Git Bash on Windows):
+   `windows/call.sh` in the background, `windows/call.sh hangup` to hang up. In the skill
+   ([`examples/SKILL.md`](examples/SKILL.md)) use these two commands instead of `call.sh`.
+
+Gotchas on Windows:
+
+- Claude Code must run in a console window (Windows Terminal, PowerShell or cmd), not inside an
+  IDE's terminal tab, where there is no console to type into.
+- During the call the cables are your default devices, so other sounds of the PC go into the call.
+  If the script was killed and your speakers or microphone are still the cables, run
+  `windows\call.cmd restore`.
+- The Security notes above still hold, except the TIOCSTI and sudo parts: anything running as your
+  Windows user can type into your own console windows anyway.
 
 ### Google Antigravity CLI (Gemini Live)
 
@@ -318,7 +359,7 @@ sudo chmod 440 /etc/sudoers.d/claude-type-into && sudo visudo -c
 - Голосовой помощник в звонке не видит указаний, написанных текстом до звонка (язык, роль,
   запретные темы). Ещё он может сказать «позвонить не могу»: это неправда, он уже в звонке.
 - Повторный `/voice call` при живом разговоре отвечает «Already on a call», это не страшно.
-- Только Linux (TIOCSTI, PipeWire/PulseAudio).
+- `call.sh` только для Linux (TIOCSTI, PipeWire/PulseAudio). На Windows есть [`windows/`](#windows-1).
 
 ### Безопасность
 
@@ -342,6 +383,47 @@ sudo chmod 440 /etc/sudoers.d/claude-type-into && sudo visudo -c
 - **Не звоните незнакомым.** Непрошеные автоматические звонки это спам и нарушение условий Telegram,
   аккаунт ограничат или забанят. `CALL_TO` задуман как вы сами.
 - Держите `.env` и `*.session` при себе: файл сессии даёт полный вход в аккаунт Telegram.
+
+### Windows
+
+Экспериментально. Тот же звонок, но без PipeWire, `sudo` и TIOCSTI: [`windows/call.py`](windows/call.py)
+на время звонка делает два виртуальных аудиокабеля устройствами Windows по умолчанию и впечатывает
+`/voice call` в консольное окно Claude Code через `WriteConsoleInput`
+([`windows/type_into.py`](windows/type_into.py)). Права администратора не нужны.
+
+```
+Claude говорит    -> CABLE Input    -> CABLE Output   -> микрофон звонка Telegram
+Telegram играет   -> CABLE-A Input  -> CABLE-A Output -> микрофон Claude
+```
+
+1. Поставьте два виртуальных кабеля VB-Audio (<https://vb-audio.com/Cable/>): **VB-CABLE** и
+   **VB-CABLE A+B**, и перезагрузитесь. Подойдёт и любая другая пара кабелей, впишите их имена в `.env`
+   (`WIN_PLAYBACK`, `MOUTH_DEVICE`, `EAR_DEVICE`, `WIN_RECORDING`, см. `.env.example`).
+2. Установка в PowerShell или cmd (Python 3.10+ с python.org):
+   ```
+   git clone https://github.com/kazah4359-lgtm/claude-calls-telegram
+   cd claude-calls-telegram
+   py -m venv .venv
+   .venv\Scripts\pip install -r requirements.txt
+   copy .env.example .env
+   .venv\Scripts\python login.py
+   ```
+   Перед `login.py` заполните `.env`, так же как на Linux.
+3. Проверка без звонка: `windows\call.cmd --check`. Если устройство не нашлось,
+   `windows\call.cmd --list-devices` покажет имена, которые вписать в `.env`.
+4. Звонок из сессии Claude Code (на Windows Claude Code выполняет команды в Git Bash):
+   `windows/call.sh` фоном, `windows/call.sh hangup` чтобы положить трубку. В скилле
+   ([`examples/SKILL.md`](examples/SKILL.md)) используйте эти две команды вместо `call.sh`.
+
+Грабли на Windows:
+
+- Claude Code должен работать в консольном окне (Windows Terminal, PowerShell или cmd), а не во
+  вкладке терминала внутри IDE: там нет консоли, в которую можно печатать.
+- Во время звонка кабели стоят устройствами по умолчанию, и любой другой звук компьютера уходит в
+  звонок. Если скрипт убили, а колонки или микрофон так и остались кабелями, запустите
+  `windows\call.cmd restore`.
+- Раздел «Безопасность» выше в силе, кроме частей про TIOCSTI и sudo: всё, что работает от вашего
+  пользователя Windows, и так может печатать в ваши консольные окна.
 
 ### Google Antigravity CLI (Gemini Live)
 

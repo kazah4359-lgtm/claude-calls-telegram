@@ -7,3 +7,5 @@ call.err
 .call.pid
 agy.log
 .ctl/
+.call.hangup
+.win_audio_state.json
