@@ -69,8 +69,9 @@ k32.WriteConsoleInputW.argtypes = [wintypes.HANDLE, ctypes.POINTER(INPUT_RECORD)
                                    wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
 k32.WriteConsoleInputW.restype = wintypes.BOOL
 k32.CloseHandle.argtypes = [wintypes.HANDLE]
-k32.VkKeyScanW.argtypes = [wintypes.WCHAR]
-k32.VkKeyScanW.restype = ctypes.c_short
+u32 = ctypes.WinDLL('user32', use_last_error=True)  # VkKeyScanW is not in kernel32
+u32.VkKeyScanW.argtypes = [wintypes.WCHAR]
+u32.VkKeyScanW.restype = ctypes.c_short
 
 
 def sessions_dir():
@@ -102,7 +103,7 @@ def records(text):
     for ch in text:
         if ord(ch) > 0xFFFF:
             raise ValueError(f'cannot type {ch!r}: outside the Basic Multilingual Plane')
-        vk = k32.VkKeyScanW(ch)
+        vk = u32.VkKeyScanW(ch)
         vk = 0 if vk == -1 else vk & 0xFF
         out += [key(ch, vk, True), key(ch, vk, False)]
     return out

@@ -10,3 +10,4 @@ agy.log
 .call.hangup
 .win_audio_state.json
 .mac_audio_state.json
+.call.lock

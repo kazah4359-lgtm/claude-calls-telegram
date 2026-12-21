@@ -29,6 +29,14 @@ usage() {
   exit 1
 }
 
+# number <value> <low> <high>: a plain number in the range; "1,3" is taken as 1.3
+number() {
+  local v="${1/,/.}"
+  [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] &&
+    awk -v v="$v" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v + 0 >= lo && v + 0 <= hi) }' &&
+    printf '%s\n' "$v"
+}
+
 save_env_key() {
   local key="$1" val="$2"
   [ "$SAVE" = "1" ] || return 0
@@ -92,7 +100,7 @@ case "$ACTION" in
     fi
     ;;
   speed)
-    [ -n "$ARG" ] || usage
+    ARG=$(number "$ARG" 0.5 3) || { echo "speed must be a number from 0.5 to 3.0" >&2; exit 2; }
     save_env_key VOICE_SPEED "$ARG"
     if inject_cmd "/voice speed $ARG"; then
       echo "speed switched live to ${ARG}x"
@@ -101,7 +109,7 @@ case "$ACTION" in
     fi
     ;;
   volume)
-    [ -n "$ARG" ] || usage
+    ARG=$(number "$ARG" 0 100) || { echo "volume must be a number from 0 to 100" >&2; exit 2; }
     if inject_cmd "/voice volume $ARG"; then
       echo "volume set live to $ARG"
     fi

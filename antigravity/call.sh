@@ -37,15 +37,20 @@ case "${1:-}" in
     exec "$PY" -I "$DIR/call.py" "$1"
     ;;
   hangup)
-    [ -s "$CALL_PIDFILE" ] || { echo "no call in progress"; exit 1; }
-    kill -INT "$(cat "$CALL_PIDFILE")" && echo "hanging up"
+    # after a crash the pid in the file may belong to another program by now
+    pid=$(cat "$CALL_PIDFILE" 2>/dev/null)
+    tr '\0' ' ' 2>/dev/null <"/proc/${pid:-none}/cmdline" | grep -q 'call\.py' ||
+      { echo "no call in progress"; exit 1; }
+    kill -INT "$pid" && echo "hanging up"
     exit ;;
 esac
 
-[ -s "$CALL_PIDFILE" ] && kill -0 "$(cat "$CALL_PIDFILE")" 2>/dev/null &&
-  { echo "a call is already in progress" >&2; exit 2; }
+# One call at a time, also with ../call.sh: they share the Telegram session and the default
+# audio devices. The lock goes away with the processes, whatever happens to them.
+exec 9>"$PARENT/.call.lock"
+flock -n 9 || { echo "a call is already in progress" >&2; exit 2; }
 
-if [ -n "${BEFORE_CALL:-}" ]; then eval "$BEFORE_CALL"; fi
+if [ -n "${BEFORE_CALL:-}" ]; then eval "$BEFORE_CALL" 9>&-; fi
 
 OLD_SINK=$(pactl get-default-sink 2>/dev/null || true)
 OLD_SRC=$(pactl get-default-source 2>/dev/null || true)
@@ -60,7 +65,7 @@ restore() {
     [ -n "$OLD_SRC" ] && pactl set-default-source "$OLD_SRC" 2>/dev/null || true
   fi
   rm -f "$CALL_PIDFILE"
-  if [ -n "${AFTER_CALL:-}" ]; then eval "$AFTER_CALL"; fi
+  if [ -n "${AFTER_CALL:-}" ]; then eval "$AFTER_CALL" 9>&-; fi
 }
 trap restore EXIT
 
@@ -74,9 +79,15 @@ if [ "$SWITCH_DEFAULT_AUDIO" = "1" ]; then
   pactl set-default-source agy_ear.monitor
 fi
 
-if [ "${1:-}" = "--dry-run" ]; then
-  shift
-  python3 -I "$DIR/pty_bridge.py" --dry-run -- "$@"
-else
-  python3 -I "$DIR/pty_bridge.py" -- "$@"
-fi
+mode=()
+if [ "${1:-}" = "--dry-run" ]; then mode=(--dry-run); shift; fi
+python3 -I "$DIR/pty_bridge.py" "${mode[@]}" -- "$@" &
+BRIDGE=$!
+# Stopped from outside (e.g. as a background task): let the bridge hang up and close agy first,
+# otherwise the call would stay up without sound and without a way to end it
+trap 'kill -TERM "$BRIDGE" 2>/dev/null' TERM INT HUP
+while :; do
+  wait "$BRIDGE"; rc=$?
+  kill -0 "$BRIDGE" 2>/dev/null || break
+done
+exit "$rc"

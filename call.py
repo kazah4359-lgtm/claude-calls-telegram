@@ -12,7 +12,8 @@ On Windows it is started by windows/call.py, and the two "sinks" are virtual aud
 Prints one event per line on stdout:
   CALLING
   ANSWERED
-  ENDED <reason>      reason: hangup | maxlen | no-answer ... | <Telegram status>
+  ENDED <reason>      reason: hangup | maxlen | no-answer ... | connection lost | error ... |
+                      <Telegram status>
 Exit code 0 means the call was answered.
 
 Hang up politely (leave_call, not a dropped connection): SIGINT or SIGTERM,
@@ -162,6 +163,28 @@ def check():
     return 0 if ok else 1
 
 
+async def discard(calls, uid, missed):
+    """Tell Telegram the call is over. Only for a call that leave_call() cannot end: while it
+    still rings (py-tgcalls 3.0.1 makes leave_call() wait for play(), i.e. for an answer), or
+    when its connection is already gone. Without this the phone would keep ringing."""
+    try:
+        await asyncio.wait_for(calls._app.discard_call(uid, missed), 5)
+    except Exception as e:
+        print(f'could not tell Telegram to end the call: {type(e).__name__}: {e}', file=sys.stderr)
+
+
+async def connection_lost(calls, uid):
+    """Return when the call has vanished: py-tgcalls 3.0.1 sends no update for a lost connection."""
+    misses = 0
+    while misses < 2:
+        await asyncio.sleep(2)
+        try:
+            misses = 0 if uid in await calls.calls else misses + 1
+        except Exception as e:  # never drop a good call because this check failed
+            print(f'connection check is off: {type(e).__name__}: {e}', file=sys.stderr)
+            await asyncio.Event().wait()
+
+
 async def main():
     from telethon import TelegramClient
     from pytgcalls import PyTgCalls, filters as fl
@@ -188,30 +211,21 @@ async def main():
         sys.exit('this is a bot session: bots cannot make private calls, use a user account')
     await client.get_dialogs(limit=30)  # so a numeric peer id resolves
     calls = PyTgCalls(client)
-    done = asyncio.get_running_loop().create_future()
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()   # the call ended on Telegram's side
+    stop = loop.create_future()   # we want to hang up
+    uid = None
 
     @calls.on_update(fl.chat_update(ChatUpdate.Status.DISCARDED_CALL | ChatUpdate.Status.BUSY_CALL))
     async def _ended(_, update: ChatUpdate):
-        if not done.done():
+        # somebody else calling this account meanwhile must not end our call
+        if update.chat_id == uid and not done.done():
             done.set_result(str(update.status))
 
-    await calls.start()
-    print('CALLING', flush=True)
-    try:
-        await calls.play(to, mouth, config=CallConfig(timeout=ring))
-    except Exception as e:
-        print(f'ENDED no-answer {type(e).__name__}: {e}', flush=True)
-        await client.disconnect()
-        return 1
-    await calls.record(to, RecordStream(audio=ear, audio_parameters=AudioQuality.HIGH))
-    print('ANSWERED', flush=True)
-
-    # SIGINT/SIGTERM or the hangup file = hang up politely (leave_call), not just drop
-    loop = asyncio.get_running_loop()
-
+    # SIGINT/SIGTERM or the hangup file = hang up politely, also while it still rings
     def hangup():
-        if not done.done():
-            done.set_result('hangup')
+        if not stop.done():
+            stop.set_result('hangup')
 
     for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, 'SIGBREAK', None)):
         if sig is None:
@@ -222,25 +236,58 @@ async def main():
             signal.signal(sig, lambda *_: loop.call_soon_threadsafe(hangup))
 
     async def watch_hangup_file():
-        while not done.done():
+        while not stop.done():
             if os.path.exists(hangup_file()):
                 hangup()
             await asyncio.sleep(0.5)
 
-    watcher = asyncio.ensure_future(watch_hangup_file())
+    await calls.start()
     try:
-        why = await asyncio.wait_for(done, maxlen)
-    except asyncio.TimeoutError:
-        why = 'maxlen'
+        uid = await calls.resolve_chat_id(to)
+    except Exception as e:
+        print(f'ENDED no-answer cannot find CALL_TO: {type(e).__name__}: {e}', flush=True)
+        await client.disconnect()
+        return 1
+    print('CALLING', flush=True)
+    watcher = asyncio.ensure_future(watch_hangup_file())
+    play = asyncio.ensure_future(calls.play(to, mouth, config=CallConfig(timeout=ring)))
+    await asyncio.wait({play, stop}, return_when=asyncio.FIRST_COMPLETED)
+    if not play.done():
+        await discard(calls, uid, missed=True)
+        await asyncio.wait({play}, timeout=2)
+        play.cancel()
+        print('ENDED hangup before an answer', flush=True)
+        await client.disconnect()
+        return 1
+    try:
+        play.result()
+    except Exception as e:
+        watcher.cancel()
+        print(f'ENDED no-answer {type(e).__name__}: {e}', flush=True)
+        await client.disconnect()
+        return 1
+
+    lost = asyncio.ensure_future(connection_lost(calls, uid))
+    try:
+        if not done.done():  # record() would ring again if the call were already over
+            await calls.record(to, RecordStream(audio=ear, audio_parameters=AudioQuality.HIGH))
+        print('ANSWERED', flush=True)
+        await asyncio.wait({done, stop, lost}, timeout=maxlen, return_when=asyncio.FIRST_COMPLETED)
+        why = (done.result() if done.done() else 'hangup' if stop.done()
+               else 'connection lost' if lost.done() else 'maxlen')
+    except Exception as e:
+        why = f'error {type(e).__name__}: {e}'
+
     watcher.cancel()
-    if why in ('hangup', 'maxlen'):
+    lost.cancel()
+    if not done.done():
         try:
             await calls.leave_call(to)
-        except Exception:
-            pass
+        except Exception:  # the call is gone here, but maybe not on the phone
+            await discard(calls, uid, missed=False)
     print(f'ENDED {why}', flush=True)
     await client.disconnect()
-    return 0
+    return 0 if not why.startswith('error') else 1
 
 
 if __name__ == '__main__':
