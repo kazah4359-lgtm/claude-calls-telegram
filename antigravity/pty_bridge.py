@@ -13,8 +13,12 @@ Features:
   session. On a speaker change the bridge waits until the agent has finished its turn and
   stopped speaking, then bounces `/voice stop` -> `/voice live` without dropping Telegram.
   The conversation stays the same, so the new voice keeps the context.
+- Knows what agy is doing from its screen (screen.py), not from the raw output: a TUI rewrites
+  only changed characters and prints old lines again when it repaints.
 - Auto-hangs up Telegram (`SIGINT` to `call.py` -> polite `leave_call`) when Gemini Live
-  stops voice chat (e.g. user says goodbye / hang up).
+  stops voice chat (e.g. user says goodbye / hang up), does not come back after a voice
+  change, or agy itself exits, so nobody is left on a silent line.
+- Does not ring at all when agy waits in a start-up dialog (folder trust, sign-in).
 
 Usage:
   pty_bridge.py [--dry-run] [-- agy_args...]
@@ -35,6 +39,9 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # python -I leaves the script's folder out
+from screen import Screen  # noqa: E402
+
 PARENT = os.path.dirname(HERE)
 CTL_DIR = os.path.join(HERE, '.ctl')
 CTL_SH = os.path.join(HERE, 'ctl.sh')
@@ -69,6 +76,7 @@ VOICE_BUSY_MARKERS = tuple(
     for m in os.environ.get('VOICE_BUSY_MARKERS', 'esc to cancel,speaking,thinking').split(',')
     if m.strip()
 )
+HANGUP_GRACE = 1.0  # seconds without voice mode before the call is dropped (a repaint is shorter)
 VOICES = ('Arlo', 'Finn', 'Gero', 'Olin', 'Fola', 'Lora', 'Cleo', 'Tari', 'Neno')
 
 DEFAULT_PRIME_PROMPT = (
@@ -89,15 +97,21 @@ PRIME_PROMPT = os.environ.get('VOICE_PRIME_PROMPT', DEFAULT_PRIME_PROMPT)
 PRIME_MARKER = os.environ.get('VOICE_PRIME_MARKER', 'ready_on_line').strip().lower()
 
 CTL_VALUE_RE = re.compile(r'^[A-Za-z0-9.]{1,20}$')
-ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[()][AB012]|\r')
 PTY_LOCK = threading.Lock()
 
-
-def strip_ansi(raw: bytes) -> str:
-    return ANSI_RE.sub('', raw.decode('utf-8', errors='replace'))
-
+# What agy shows (antigravity.google/docs/voice-mode, CLI): "Started voice chat" and "Stopped
+# voice chat" lines in the conversation, and below the prompt a row with Live, the elapsed time
+# and listening / thinking / speaking. "esc to cancel" is there while the agent works.
+READY_TEXT = os.environ.get('AGY_READY_TEXT') or 'for shortcuts'
+VOICE_MARK_RE = re.compile(r'^\W*(Started|Stopped) voice chat\b')
+LIVE_ROW_RE = re.compile(r'\bLive\b.*(\d+:\d\d|\b\d+\s?s\b|[Ll]istening|[Tt]hinking|[Ss]peaking)')
+STATUS_LINES = 8  # the prompt box and the rows around it
+LIVE_LINES = 5  # the Live row is below the prompt
+# A start-up dialog: Enter would answer it, so nothing may be typed
+DIALOG_RE = re.compile(r'\btrust\b|\bsign in\b|\blog in\b|\bauth(enticate|orize)\b|\[y/n\]|^\W*1\. ', re.I | re.M)
 
 CTL_SUBCOMMANDS = {'speaker': 1, 'speed': 1, 'volume': 1, 'duplex': 1, 'mute': 0, 'stop': 0, 'live': 0}
+CTL_RANGES = {'speed': (0.5, 3.0), 'volume': (0, 100)}
 
 
 def ctl_command_ok(cmd: str) -> bool:
@@ -113,6 +127,12 @@ def ctl_command_ok(cmd: str) -> bool:
         return False
     if parts[1] == 'speaker' and parts[2].capitalize() not in VOICES:
         return False
+    if parts[1] in CTL_RANGES:
+        low, high = CTL_RANGES[parts[1]]
+        try:
+            return low <= float(parts[2]) <= high
+        except ValueError:
+            return False
     return True
 
 
@@ -221,21 +241,62 @@ def log(msg):
 def request_speaker(state, name):
     """Queue a speaker change; the newest request wins if several arrive before it is applied."""
     with state['lock']:
-        state['pending_speaker'] = name
+        state['pending_speaker'] = state['speaker'] = name
     log(f'voice change to {name} queued')
     state['speaker_wakeup'].set()
 
 
-def wait_quiet(state):
-    """Wait until agy has shown no busy marker (agent working, Gemini speaking) for a while."""
-    start = time.monotonic()
-    deadline = start + VOICE_SWITCH_MAX_WAIT
+def status_zone(lines):
+    return [ln for ln in lines if ln.strip()][-STATUS_LINES:]
+
+
+def live_row(lines):
+    return next((ln for ln in reversed(status_zone(lines)[-LIVE_LINES:]) if LIVE_ROW_RE.search(ln)), None)
+
+
+def voice_on(lines):
+    """Is voice mode on? None if the screen does not tell (then the last known state holds)."""
+    if live_row(lines):
+        return True
+    marks = [m.group(1) for m in map(VOICE_MARK_RE.match, lines) if m]
+    return marks[-1] == 'Started' if marks else None
+
+
+def is_busy(lines, in_call):
+    """Is the agent working or Gemini speaking? Only the status rows count, not the conversation."""
+    zone = status_zone(lines)
+    if any('esc to cancel' in ln.lower() for ln in zone):
+        return True
+    row = live_row(lines)
+    where = [row] if row else zone if in_call else []
+    return any(m in ln.lower() for ln in where for m in VOICE_BUSY_MARKERS)
+
+
+def quiet_for(state):
+    """Seconds since agy was last busy, 0 while it is."""
+    return 0.0 if state['busy'] else time.monotonic() - state['last_busy']
+
+
+def wait_until(state, test, timeout):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and not state['shutting_down'].is_set():
-        now = time.monotonic()
-        if now - start >= VOICE_SWITCH_DELAY and now - state['last_busy'] >= VOICE_SWITCH_QUIET:
+        if test():
             return True
-        time.sleep(0.1)
+        time.sleep(0.05)
     return False
+
+
+def wait_quiet(state):
+    """Wait until agy has been idle (agent not working, Gemini not speaking) for a while."""
+    start = time.monotonic()
+    return wait_until(state, lambda: (time.monotonic() - start >= VOICE_SWITCH_DELAY
+                                      and quiet_for(state) >= VOICE_SWITCH_QUIET), VOICE_SWITCH_MAX_WAIT)
+
+
+def wait_voice(state, on, timeout):
+    """Wait until voice mode is on / off and stays so for a moment (not half of a repaint)."""
+    return wait_until(state, lambda: (state['voice'] is on
+                                      and time.monotonic() - state['voice_since'] >= 0.2), timeout)
 
 
 def restart_live(master_fd, state, name):
@@ -245,32 +306,29 @@ def restart_live(master_fd, state, name):
     The Telegram call is not touched; auto-hangup is held off while live mode is down.
     """
     state['restarting_voice'].set()
-    state['suppress_hangup_until'] = time.monotonic() + 60
     try:
         send_cmd(master_fd, f'/voice speaker {name}')
         time.sleep(0.4)
-        state['voice_started_evt'].clear()
-        state['voice_stopped_evt'].clear()
         send_cmd(master_fd, VOICE_STOP_CMD)
-        stopped = state['voice_stopped_evt'].wait(timeout=3.0)
+        stopped = wait_voice(state, False, 3.0)
         time.sleep(0.3 if stopped else 0.7)
+        if state['shutting_down'].is_set():
+            return
         send_cmd(master_fd, VOICE_START_CMD)
-        started = state['voice_started_evt'].wait(timeout=6.0)
+        started = wait_voice(state, True, 6.0)
         if not started and stopped:
             # We saw live mode stop, so detection works: it really did not come back. Try once more.
             log('live mode did not come back, sending it again')
             send_cmd(master_fd, VOICE_START_CMD)
-            started = state['voice_started_evt'].wait(timeout=6.0)
-        if started:
+            started = wait_voice(state, True, 6.0)
+        if stopped and started:
             log(f'voice is now {name} (live mode restarted)')
         elif stopped:
             log(f'voice set to {name}, but live mode did not restart; check {VOICE_START_CMD!r} in agy.log')
         else:
             log(f'voice set to {name}; could not see live mode stop/start in agy output, assuming it restarted')
-        state['current_speaker'] = name
     finally:
         state['restarting_voice'].clear()
-        state['suppress_hangup_until'] = time.monotonic() + 3.0
 
 
 def speaker_worker(master_fd, state):
@@ -289,44 +347,53 @@ def speaker_worker(master_fd, state):
             state['pending_speaker'] = None
         if not name or state['shutting_down'].is_set():
             continue
+        live = state['call_live'].is_set()
+        if live and state['voice_seen'] and state['voice'] is False:
+            continue  # Gemini has just said goodbye: call_watcher hangs up, do not start it again
         if not quiet:
             log(f'agy still busy after {VOICE_SWITCH_MAX_WAIT:.0f} s, switching voice anyway')
-        live = state['call_live'].is_set() or state['voice_active'].is_set()
         try:
             if live and VOICE_SWITCH_RESTART:
                 restart_live(master_fd, state, name)
             else:
                 send_cmd(master_fd, f'/voice speaker {name}')
-                state['current_speaker'] = name
                 log(f'voice set to {name}' + ('' if live else ' (applies when live mode starts)'))
         except OSError:
             break
 
 
-START_STRONG = 'Started voice chat'
-START_WEAK = '● Live '
-STOP = 'Stopped voice chat'
-EVENT_TAIL = 32
+def call_watcher(agy_proc, state, hang_up):
+    """Never leave the person on a silent line: hang up when agy or its voice mode is gone.
+
+    Looks at the state, not at single events, so a goodbye said during a voice change
+    or a live mode that did not come back are not missed.
+    """
+    live_since = None
+    while not state['shutting_down'].is_set():
+        time.sleep(0.2)
+        if agy_proc.poll() is not None:
+            hang_up(f'agy exited (code {agy_proc.returncode}), see agy.log')
+            return
+        if (
+            state['call_live'].is_set()
+            and state['voice_seen']
+            and state['voice'] is False
+            and not state['restarting_voice'].is_set()
+            and time.monotonic() - state['voice_since'] >= HANGUP_GRACE
+        ):
+            hang_up('voice chat stopped by agy')
+            return
+        if live_since is None and state['call_live'].is_set():
+            live_since = time.monotonic()
+        if live_since and not state['voice_seen'] and time.monotonic() - live_since > 15:
+            log("did not see live mode start on agy's screen: if the line is silent, look at agy.log")
+            live_since = float('inf')
 
 
-def scan_voice_events(tail, text):
-    """Voice start/stop events in `text`, in order. `tail` is the end of the earlier output,
-    so a marker split across two reads is still found, and found only once."""
-    joined = tail + text
-    found = []
-    for kind, marker in (('started', START_STRONG), ('live', START_WEAK), ('stopped', STOP)):
-        i = joined.find(marker)
-        while i != -1:
-            if i + len(marker) > len(tail):
-                found.append((i, kind))
-            i = joined.find(marker, i + 1)
-    found.sort()
-    return [k for _, k in found], joined[-EVENT_TAIL:]
-
-
-def spawn_agy(agy_args, log_path, on_voice_stopped):
+def spawn_agy(agy_args, log_path):
+    rows, cols = 40, 120
     master_fd, slave_fd = pty.openpty()
-    set_winsize(slave_fd, 40, 120)
+    set_winsize(slave_fd, rows, cols)
 
     env = os.environ.copy()
     env.setdefault('TERM', 'xterm-256color')
@@ -348,82 +415,51 @@ def spawn_agy(agy_args, log_path, on_voice_stopped):
     state = {
         'stop_drain': threading.Event(),
         'ready': threading.Event(),
-        'prime_sent': threading.Event(),
-        'primed': threading.Event(),
-        'voice_active': threading.Event(),
         'restarting_voice': threading.Event(),
         'shutting_down': threading.Event(),
         'call_live': threading.Event(),
-        'voice_started_evt': threading.Event(),
-        'voice_stopped_evt': threading.Event(),
         'speaker_wakeup': threading.Event(),
         'lock': threading.Lock(),
         'pending_speaker': None,
-        'current_speaker': VOICE_SPEAKER or None,
+        'speaker': VOICE_SPEAKER,
+        'lines': [],           # what agy's screen shows
+        'busy': False,         # agent working or Gemini speaking, and when that was last seen
         'last_busy': 0.0,
-        'last_stop_at': 0.0,
-        'suppress_hangup_until': 0.0,
+        'voice': None,         # voice mode on / off / not known yet, and since when
+        'voice_since': 0.0,
+        'voice_seen': False,   # it was on at least once, so we can tell when it stops
     }
     log_f = open(log_path, 'wb')
 
+    def _look(lines):
+        now = time.monotonic()
+        state['lines'] = lines
+        if not state['ready'].is_set() and any(READY_TEXT in ln for ln in lines):
+            state['ready'].set()
+        busy = is_busy(lines, state['call_live'].is_set())
+        if busy or state['busy']:
+            state['last_busy'] = now
+        state['busy'] = busy
+        voice = voice_on(lines)
+        if voice is not None and voice is not state['voice']:
+            state['voice_since'] = now
+            state['voice'] = voice
+            state['voice_seen'] |= voice
+
     def _drain():
-        buf = ''
-        ev_tail = ''
-        prime_buf = ''
-        saw_prime_working = False
+        screen = Screen(rows, cols)
         while not state['stop_drain'].is_set():
             try:
                 r, _, _ = select.select([master_fd], [], [], 0.2)
                 if not r:
                     continue
-                chunk = os.read(master_fd, 4096)
+                chunk = os.read(master_fd, 65536)
                 if not chunk:
                     break
                 log_f.write(chunk)
                 log_f.flush()
-
-                text = strip_ansi(chunk)
-                buf = (buf + text)[-16384:]
-
-                if not state['ready'].is_set() and 'for shortcuts' in buf:
-                    state['ready'].set()
-
-                if state['prime_sent'].is_set() and not state['primed'].is_set():
-                    prime_buf = (prime_buf + text)[-16384:]
-                    low = prime_buf.lower()
-                    if 'esc to cancel' in low or 'thought for' in low:
-                        saw_prime_working = True
-                    if (PRIME_MARKER and low.count(PRIME_MARKER) >= 2) or (
-                        saw_prime_working and 'for shortcuts' in text
-                    ):
-                        state['primed'].set()
-
-                low_text = text.lower()
-                if any(m in low_text for m in VOICE_BUSY_MARKERS):
-                    state['last_busy'] = time.monotonic()
-
-                events, ev_tail = scan_voice_events(ev_tail, text)
-                for ev in events:
-                    now = time.monotonic()
-                    if ev == 'started' or (
-                        ev == 'live'
-                        and not state['voice_active'].is_set()
-                        and now - state['last_stop_at'] > 1.0
-                    ):
-                        state['voice_active'].set()
-                        state['voice_started_evt'].set()
-                    elif ev == 'stopped':
-                        was_active = state['voice_active'].is_set()
-                        state['voice_active'].clear()
-                        state['last_stop_at'] = now
-                        state['voice_stopped_evt'].set()
-                        if (
-                            was_active
-                            and not state['shutting_down'].is_set()
-                            and not state['restarting_voice'].is_set()
-                            and now >= state['suppress_hangup_until']
-                        ):
-                            on_voice_stopped()
+                screen.feed(chunk)
+                _look(screen.lines())
             except OSError:
                 break
         try:
@@ -436,9 +472,27 @@ def spawn_agy(agy_args, log_path, on_voice_stopped):
     return proc, master_fd, state, t
 
 
-def apply_voice_settings(master_fd):
-    if VOICE_SPEAKER:
-        send_cmd(master_fd, f'/voice speaker {VOICE_SPEAKER}')
+def prime(master_fd, state, timeout):
+    """Send the priming prompt and wait until agy has answered it.
+
+    The prompt itself contains the marker, so seeing the marker is not enough:
+    agy has to have worked (or show the marker twice) and be idle again.
+    """
+    send_cmd(master_fd, PRIME_PROMPT, enter_delay=0.25)
+    sent = time.monotonic()
+
+    def answered():
+        if PRIME_MARKER and '\n'.join(state['lines']).lower().count(PRIME_MARKER) >= 2:
+            return quiet_for(state) >= 0.5
+        return state['last_busy'] > sent and quiet_for(state) >= 0.5
+
+    return wait_until(state, answered, timeout)
+
+
+def apply_voice_settings(master_fd, state):
+    speaker = state['speaker']  # from .env, or already changed by the person on the call
+    if speaker:
+        send_cmd(master_fd, f'/voice speaker {speaker}')
         time.sleep(0.5)
     if VOICE_SPEED:
         send_cmd(master_fd, f'/voice speed {VOICE_SPEED}')
@@ -449,22 +503,20 @@ def apply_voice_settings(master_fd):
         time.sleep(0.5)
 
 
-def shutdown_agy(proc, master_fd, state):
+def shutdown_agy(proc, master_fd, state, may_type=True):
     state['shutting_down'].set()
     clear_ctl_dir()
     if proc.poll() is None:
-        if state['voice_active'].is_set():
+        if may_type:
             try:
-                send_cmd(master_fd, VOICE_STOP_CMD)
-                time.sleep(1.2)
+                if state['voice']:
+                    send_cmd(master_fd, VOICE_STOP_CMD)
+                    time.sleep(1.2)
+                send_cmd(master_fd, '/exit')
             except OSError:
                 pass
         try:
-            send_cmd(master_fd, '/exit')
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=3.0)
+            proc.wait(timeout=3.0 if may_type else 0.1)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -482,6 +534,8 @@ def shutdown_agy(proc, master_fd, state):
 
 
 def main():
+    # call.sh starts us in the background, where bash ignores SIGINT; agy and call.py must not inherit that
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     args = sys.argv[1:]
     dry_run = False
     if args and args[0] == '--dry-run':
@@ -494,18 +548,7 @@ def main():
     log_path = os.path.join(HERE, 'agy.log')
     print(f'{time.strftime("%H:%M:%S")} starting agy {" ".join(agy_args)} (log: {log_path})', flush=True)
 
-    call_proc_holder = {'proc': None}
-
-    def _on_voice_stopped():
-        print(f'{time.strftime("%H:%M:%S")} voice chat stopped by agy -> hanging up Telegram call', flush=True)
-        cp = call_proc_holder['proc']
-        if cp is not None and cp.poll() is None:
-            try:
-                cp.send_signal(signal.SIGINT)
-            except OSError:
-                pass
-
-    agy_proc, master_fd, state, _ = spawn_agy(agy_args, log_path, _on_voice_stopped)
+    agy_proc, master_fd, state, _ = spawn_agy(agy_args, log_path)
 
     ready = state['ready'].wait(timeout=20.0)
     ready_at = time.monotonic()
@@ -516,6 +559,13 @@ def main():
         print(f'{time.strftime("%H:%M:%S")} agy exited early (code {agy_proc.returncode}), check {log_path}', file=sys.stderr)
         state['stop_drain'].set()
         return 1
+    if not ready and DIALOG_RE.search('\n'.join(state['lines'])):
+        log('agy waits for an answer on its screen, not calling. Run agy once by hand in '
+            f'{AGY_CWD}, answer it, then call again (if this is not a question, set AGY_READY_TEXT, '
+            'see .env.example). It shows:')
+        print('\n'.join('  | ' + ln for ln in state['lines'] if ln.strip()), flush=True)
+        shutdown_agy(agy_proc, master_fd, state, may_type=False)
+        return 1
 
     start_ctl_watcher(master_fd, state)
     should_prime = VOICE_PRIME and not resuming and not has_flag(args, '-i', '--prompt-interactive')
@@ -524,18 +574,16 @@ def main():
         try:
             if should_prime:
                 print(f'{time.strftime("%H:%M:%S")} dry-run: sending priming turn', flush=True)
-                state['prime_sent'].set()
-                send_cmd(master_fd, PRIME_PROMPT, enter_delay=0.25)
-                primed = state['primed'].wait(timeout=15.0)
+                primed = prime(master_fd, state, 15.0)
                 print(f'{time.strftime("%H:%M:%S")} dry-run: primed={primed}', flush=True)
                 time.sleep(0.8)
             remain = MENDEL_WAIT - (time.monotonic() - ready_at)
             if remain > 0:
                 time.sleep(remain)
             print(f'{time.strftime("%H:%M:%S")} dry-run: applying voice settings & starting {VOICE_START_CMD!r}', flush=True)
-            apply_voice_settings(master_fd)
-            send_cmd(master_fd, VOICE_START_CMD)
+            apply_voice_settings(master_fd, state)
             state['call_live'].set()
+            send_cmd(master_fd, VOICE_START_CMD)
             time.sleep(3.0)
             ctl_test = os.environ.get('DRY_RUN_CTL_TEST', '').strip()
             if ctl_test:
@@ -543,7 +591,7 @@ def main():
                 subprocess.run([CTL_SH, '--once', *ctl_test.split()], check=False)
                 time.sleep(VOICE_SWITCH_DELAY + VOICE_SWITCH_QUIET + 4.0)
             time.sleep(3.0)
-            print(f'{time.strftime("%H:%M:%S")} dry-run: voice_active={state["voice_active"].is_set()}, stopping', flush=True)
+            print(f'{time.strftime("%H:%M:%S")} dry-run: voice_active={bool(state["voice"])}, stopping', flush=True)
         finally:
             shutdown_agy(agy_proc, master_fd, state)
         return 0
@@ -557,7 +605,16 @@ def main():
         text=True,
         bufsize=1,
     )
-    call_proc_holder['proc'] = call_proc
+
+    def _hang_up(why):
+        log(f'{why} -> hanging up Telegram call')
+        if call_proc.poll() is None:
+            try:
+                call_proc.send_signal(signal.SIGINT)
+            except OSError:
+                pass
+
+    threading.Thread(target=call_watcher, args=(agy_proc, state, _hang_up), daemon=True).start()
 
     # Run priming + voice settings in parallel while Telegram is ringing so pickup has minimal silence
     prep_done = threading.Event()
@@ -567,9 +624,7 @@ def main():
         try:
             if should_prime and not cancel_prep.is_set():
                 print(f'{time.strftime("%H:%M:%S")} priming agy while ringing', flush=True)
-                state['prime_sent'].set()
-                send_cmd(master_fd, PRIME_PROMPT, enter_delay=0.25)
-                primed = state['primed'].wait(timeout=10.0)
+                primed = prime(master_fd, state, 10.0)
                 print(f'{time.strftime("%H:%M:%S")} primed={primed}', flush=True)
                 if not cancel_prep.is_set():
                     time.sleep(0.5)
@@ -577,7 +632,7 @@ def main():
             if remain > 0 and not cancel_prep.is_set():
                 cancel_prep.wait(timeout=remain)
             if not cancel_prep.is_set():
-                apply_voice_settings(master_fd)
+                apply_voice_settings(master_fd, state)
         except OSError:
             pass
         finally:
@@ -604,8 +659,11 @@ def main():
             ev = parts[0]
             if ev == 'ANSWERED':
                 prep_done.wait(timeout=15.0)
-                send_cmd(master_fd, VOICE_START_CMD)
                 state['call_live'].set()
+                try:
+                    send_cmd(master_fd, VOICE_START_CMD)
+                except OSError:  # agy is gone, call_watcher hangs up
+                    continue
                 print(f'{time.strftime("%H:%M:%S")} sent {VOICE_START_CMD!r} to agy', flush=True)
         call_rc = call_proc.wait()
     finally:

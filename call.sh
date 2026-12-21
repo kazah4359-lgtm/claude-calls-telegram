@@ -56,16 +56,21 @@ case "${1:-}" in
     "$PY" -I call.py --check || ok=1
     exit "$ok" ;;
   hangup)
-    [ -s "$PIDFILE" ] || { echo "no call in progress"; exit 1; }
-    kill -INT "$(cat "$PIDFILE")" && echo "hanging up"
+    # after a crash the pid in the file may belong to another program by now
+    pid=$(cat "$PIDFILE" 2>/dev/null)
+    tr '\0' ' ' 2>/dev/null <"/proc/${pid:-none}/cmdline" | grep -q 'call\.py' ||
+      { echo "no call in progress"; exit 1; }
+    kill -INT "$pid" && echo "hanging up"
     exit ;;
 esac
 
 CLAUDE_PID=${1:-$(find_claude)} ||
   { echo "usage: call.sh [CLAUDE_PID] (could not find the Claude Code session pid)" >&2; exit 2; }
 [ -d "/proc/$CLAUDE_PID" ] || { echo "no process $CLAUDE_PID" >&2; exit 2; }
-[ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null &&
-  { echo "a call is already in progress" >&2; exit 2; }
+# One call at a time, also with antigravity/call.sh: they share the Telegram session and the
+# default audio devices. The lock goes away with the processes, whatever happens to them.
+exec 9>"$DIR/.call.lock"
+flock -n 9 || { echo "a call is already in progress" >&2; exit 2; }
 # find out before the phone rings, not after: no wrapper, nothing can type /voice call
 if ! msg=$(python3 -I "$TYPE_INTO" --find "$CLAUDE_PID"); then
   echo "${msg#no pipe: }" >&2; exit 2
@@ -76,7 +81,7 @@ type_into() {  # type a line into Claude through the claude.sh wrapper's pipe, s
 }
 
 # optional hooks, e.g. stop another process that uses the same Telegram session
-if [ -n "${BEFORE_CALL:-}" ]; then eval "$BEFORE_CALL"; fi
+if [ -n "${BEFORE_CALL:-}" ]; then eval "$BEFORE_CALL" 9>&-; fi
 
 OLD_SINK=$(pactl get-default-sink); OLD_SRC=$(pactl get-default-source)
 # shellcheck disable=SC2317  # called via trap
@@ -89,7 +94,7 @@ restore() {
   pactl set-default-sink "$OLD_SINK" 2>/dev/null
   pactl set-default-source "$OLD_SRC" 2>/dev/null
   rm -f "$PIDFILE"
-  if [ -n "${AFTER_CALL:-}" ]; then eval "$AFTER_CALL"; fi
+  if [ -n "${AFTER_CALL:-}" ]; then eval "$AFTER_CALL" 9>&-; fi
 }
 trap restore EXIT
 
@@ -101,6 +106,9 @@ done
 pactl set-default-sink claude_mouth
 pactl set-default-source claude_ear.monitor
 
+# Stopped from outside (e.g. as a background task): hang up, then go on to the end as usual,
+# otherwise the call stays up without sound and Claude's voice mode keeps your microphone
+trap 'kill -INT "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null' TERM INT HUP
 answered=0
 "$PY" -I call.py 2>call.err | while read -r ev rest; do
   echo "$(date +%T) $ev $rest"
