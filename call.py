@@ -6,6 +6,8 @@ to two PulseAudio/PipeWire null sinks, so Claude Code's `/voice call` can talk t
   Claude's voice       ->  sink `claude_mouth`  (its monitor = what the person hears)
 
 Normally started by call.sh, which creates the sinks and types `/voice call` into Claude.
+On Windows it is started by windows/call.py, and the two "sinks" are virtual audio cables
+(VB-Audio), see README, Windows.
 
 Prints one event per line on stdout:
   CALLING
@@ -14,11 +16,13 @@ Prints one event per line on stdout:
 Exit code 0 means the call was answered.
 
 Hang up politely (leave_call, not a dropped connection): SIGINT or SIGTERM,
-e.g. `./call.sh hangup`.
+e.g. `./call.sh hangup`, or create the hangup file (CALL_HANGUP_FILE, default .call.hangup),
+which is how `windows/call.py hangup` does it.
 
 Usage:
-  call.py            place the call
-  call.py --check    offline self-check: env, session file, audio devices
+  call.py                 place the call
+  call.py --check         offline self-check: env, session file, audio devices
+  call.py --list-devices  print the audio devices Telegram calls can use
   call.py --help
 
 Env (call.sh loads them from .env):
@@ -29,14 +33,23 @@ Env (call.sh loads them from .env):
   RING                     seconds to ring before giving up (default 45)
   MAXLEN                   max call length in seconds (default 1800)
   CALL_PIDFILE             where to write this process' pid (default .call.pid)
+  CALL_HANGUP_FILE         hang up when this file appears (default .call.hangup)
+  MOUTH_DEVICE             microphone of the Telegram call, i.e. where Claude's voice comes
+                           out (Linux: claude_mouth.monitor, Windows: CABLE Output)
+  EAR_DEVICE               speaker of the Telegram call, i.e. where the caller's voice goes
+                           (Linux: claude_ear, Windows: CABLE-A Input)
 """
 import asyncio
 import os
 import signal
 import sys
 
-EAR, MOUTH = 'claude_ear', 'claude_mouth'
 HERE = os.path.dirname(os.path.abspath(__file__))
+WINDOWS = sys.platform == 'win32'
+# Default devices of the Telegram call. Linux: monitors of the null sinks made by call.sh.
+# Windows: two virtual audio cables, VB-CABLE and VB-CABLE A (see README, Windows).
+DEFAULT_MOUTH = 'CABLE Output' if WINDOWS else 'claude_mouth.monitor'
+DEFAULT_EAR = 'CABLE-A Input' if WINDOWS else 'claude_ear'
 
 
 def load_env():
@@ -59,22 +72,60 @@ def need(name):
     return v
 
 
+def hangup_file():
+    return os.environ.get('CALL_HANGUP_FILE') or os.path.join(HERE, '.call.hangup')
+
+
 def session_path():
     s = os.environ.get('TG_SESSION', 'caller')
     return s if os.path.isabs(s) else os.path.join(HERE, s)
 
 
 def device(devices, ident):
+    """Find a device by its id in the metadata (PulseAudio name on Linux) or by its title.
+
+    A title matches exactly, or starts with `ident`, so "CABLE Input" finds
+    "CABLE Input (VB-Audio Virtual Cable)" but not "CABLE-A Input (...)".
+    """
+    devices = list(devices)
     for d in devices:
         if f'"id":"{ident}"' in d.metadata:
             return d
+    want = ident.casefold()
+    for test in (lambda t: t == want,
+                 lambda t: t.startswith(want + ' ('),
+                 lambda t: t.startswith(want)):
+        hits = [d for d in devices if test((d.title or '').casefold())]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            names = ', '.join(repr(d.title) for d in hits)
+            sys.exit(f'{ident!r} matches several audio devices: {names}; set the full name')
     return None
+
+
+def device_names():
+    return (os.environ.get('MOUTH_DEVICE') or DEFAULT_MOUTH,
+            os.environ.get('EAR_DEVICE') or DEFAULT_EAR)
 
 
 def find_devices():
     from pytgcalls.media_devices import MediaDevices
-    return (device(MediaDevices.microphone_devices(), f'{MOUTH}.monitor'),
-            device(MediaDevices.speaker_devices(), EAR))
+    mouth, ear = device_names()
+    return (device(MediaDevices.microphone_devices(), mouth),
+            device(MediaDevices.speaker_devices(), ear))
+
+
+def list_devices():
+    from pytgcalls.media_devices import MediaDevices
+    mouth, ear = device_names()
+    print(f'microphones (MOUTH_DEVICE, now {mouth!r}):')
+    for d in MediaDevices.microphone_devices():
+        print(f'  {d.title!r}  {d.metadata}')
+    print(f'speakers (EAR_DEVICE, now {ear!r}):')
+    for d in MediaDevices.speaker_devices():
+        print(f'  {d.title!r}  {d.metadata}')
+    return 0
 
 
 def check():
@@ -88,7 +139,13 @@ def check():
     ok &= there
     try:
         mouth, ear = find_devices()
-        audio = 'ok' if mouth and ear else 'sinks not loaded yet (call.sh creates them)'
+        if mouth and ear:
+            audio = 'ok'
+        elif WINDOWS:
+            audio, ok = ('virtual cables not found, install VB-CABLE and VB-CABLE A '
+                         'or set MOUTH_DEVICE/EAR_DEVICE (see --list-devices)'), False
+        else:
+            audio = 'sinks not loaded yet (call.sh creates them)'
     except Exception as e:
         audio, ok = f'ERROR {type(e).__name__}: {e}', False
     print(f'{"audio":12} {audio}')
@@ -106,7 +163,10 @@ async def main():
     maxlen = int(os.environ.get('MAXLEN', '1800'))
     mouth, ear = find_devices()
     if not (mouth and ear):
-        sys.exit(f'no audio devices {MOUTH}/{EAR}: run call.sh (it creates the sinks)')
+        names = '/'.join(device_names())
+        hint = ('install the virtual cables or set MOUTH_DEVICE/EAR_DEVICE, see call.py '
+                '--list-devices' if WINDOWS else 'run call.sh (it creates the sinks)')
+        sys.exit(f'no audio devices {names}: {hint}')
 
     client = TelegramClient(session_path(), int(need('TG_API_ID')), need('TG_API_HASH'))
     await client.connect()
@@ -136,14 +196,33 @@ async def main():
     await calls.record(to, RecordStream(audio=ear, audio_parameters=AudioQuality.HIGH))
     print('ANSWERED', flush=True)
 
-    # SIGINT/SIGTERM = hang up politely (leave_call), not just drop the connection
+    # SIGINT/SIGTERM or the hangup file = hang up politely (leave_call), not just drop
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, lambda: done.done() or done.set_result('hangup'))
+
+    def hangup():
+        if not done.done():
+            done.set_result('hangup')
+
+    for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, 'SIGBREAK', None)):
+        if sig is None:
+            continue
+        try:
+            loop.add_signal_handler(sig, hangup)
+        except (NotImplementedError, RuntimeError):  # Windows event loops
+            signal.signal(sig, lambda *_: loop.call_soon_threadsafe(hangup))
+
+    async def watch_hangup_file():
+        while not done.done():
+            if os.path.exists(hangup_file()):
+                hangup()
+            await asyncio.sleep(0.5)
+
+    watcher = asyncio.ensure_future(watch_hangup_file())
     try:
         why = await asyncio.wait_for(done, maxlen)
     except asyncio.TimeoutError:
         why = 'maxlen'
+    watcher.cancel()
     if why in ('hangup', 'maxlen'):
         try:
             await calls.leave_call(to)
@@ -161,15 +240,22 @@ if __name__ == '__main__':
     load_env()
     if len(sys.argv) > 1 and sys.argv[1] == '--check':
         sys.exit(check())
+    if len(sys.argv) > 1 and sys.argv[1] == '--list-devices':
+        sys.exit(list_devices())
     if len(sys.argv) > 1:
         sys.exit(f'unknown argument {sys.argv[1]!r}, see --help')
     pidfile = os.environ.get('CALL_PIDFILE', os.path.join(HERE, '.call.pid'))
     with open(pidfile, 'w') as f:
         f.write(f'{os.getpid()}\n')
     try:
+        os.unlink(hangup_file())  # a stale request from an earlier call
+    except OSError:
+        pass
+    try:
         sys.exit(asyncio.run(main()))
     finally:
-        try:
-            os.unlink(pidfile)
-        except OSError:
-            pass
+        for f in (pidfile, hangup_file()):
+            try:
+                os.unlink(f)
+            except OSError:
+                pass
