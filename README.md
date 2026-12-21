@@ -25,7 +25,8 @@ with all its context and tools.
   - `claude_ear`: the caller's voice is played here, its monitor is Claude's microphone;
   - `claude_mouth`: Claude speaks here, its monitor is what the other side hears.
 - `call.sh` creates the sinks, makes them the default devices, rings, and when the person picks up
-  types `/voice call` into the terminal of the Claude Code session (`type_into.py`, TIOCSTI via sudo).
+  types `/voice call` into the Claude Code session (`type_into.py`). Claude Code is started through
+  the small wrapper [`claude.sh`](claude.sh), which lets the script type into it without sudo.
   When the call ends it types `/voice hangup`, unloads the sinks and restores your audio devices.
 
 **Demo.** You give Claude a long job and say "call me when it's done". Twenty minutes later your
@@ -42,8 +43,8 @@ keeps working.
 - Your own `api_id` / `api_hash` from <https://my.telegram.org> (API development tools).
 - A Telegram **user** account to call from (a second account or your own). A bot will not work:
   bots cannot make private calls.
-- `sudo` and `sysctl dev.tty.legacy_tiocsti=1` for typing into Claude's terminal (read
-  [Security](#security) first).
+- Claude Code started through [`claude.sh`](claude.sh) (an alias does it for you, see
+  [Install](#install)). No sudo and no system settings are needed.
 
 ### Install
 
@@ -59,23 +60,20 @@ cp .env.example .env && chmod 600 .env   # then fill it in, see below
 `login.py` creates `caller.session` (or whatever `TG_SESSION` says). It is a full login to the
 account: keep it private, it is already in `.gitignore`.
 
-Allow typing into the terminal (see [Security](#security) for what this means):
+Start Claude Code through the wrapper, so `call.sh` can type `/voice call` into it. The easiest
+way is an alias, then open a new terminal and start `claude` as usual:
 
 ```bash
-# 1. TIOCSTI is off by default since Linux 6.2
-echo 'dev.tty.legacy_tiocsti = 1' | sudo tee /etc/sysctl.d/90-tiocsti.conf
-sudo sysctl --system
-
-# 2. a root-owned copy of type_into.py, so nobody can edit what runs as root
-sudo install -o root -g root -m 0755 type_into.py /usr/local/libexec/claude-type-into.py
-
-# 3. passwordless sudo for exactly that script
-echo "$USER ALL=(root) NOPASSWD: /usr/bin/python3 -I /usr/local/libexec/claude-type-into.py *" |
-  sudo tee /etc/sudoers.d/claude-type-into
-sudo chmod 440 /etc/sudoers.d/claude-type-into && sudo visudo -c
+echo "alias claude='$PWD/claude.sh'" >> ~/.bashrc   # zsh: ~/.zshrc
 ```
 
-and set `TYPE_INTO=/usr/local/libexec/claude-type-into.py` in `.env`.
+The wrapper runs the real `claude` in its own terminal and passes everything through: same keys,
+same window size, Ctrl+Z works, the exit code is Claude's. It works in any terminal (GNOME
+Terminal, Konsole, kitty, Alacritty, tmux, the terminal of VS Code or Cursor). Sessions that were
+already running before the alias cannot be called into: restart them. Without an alias, start
+`/path/to/claude-calls-telegram/claude.sh` instead of `claude`.
+
+Coming from the old version with sudo? See [Upgrading from the sudo version](#upgrading-from-the-sudo-version).
 
 ### `.env`
 
@@ -87,14 +85,14 @@ and set `TYPE_INTO=/usr/local/libexec/claude-type-into.py` in `.env`.
 | `RING` | seconds to ring, default 45 |
 | `MAXLEN` | max call length in seconds, default 1800 |
 | `TYPE_WAIT` | seconds to wait for Claude to finish its turn before typing, default 20 |
-| `TYPE_INTO` | path of `type_into.py` to run with sudo, default the one in the repo |
 | `BEFORE_CALL`, `AFTER_CALL` | optional shell hooks, e.g. stop and restart another script that uses the same session |
 | `PY` | Python of the venv, default `.venv/bin/python` |
 
-Check the setup without calling anyone:
+Check the setup without calling anyone (run from a Claude Code session, it also checks the
+wrapper):
 
 ```bash
-.venv/bin/python call.py --check
+./call.sh --check
 ```
 
 ### Run
@@ -140,31 +138,54 @@ The skill tells Claude to start `call.sh` in the background and **end its turn i
 - The voice assistant in the call does not see instructions you wrote as text before the call
   (language, role, topics to avoid). It may also claim it "cannot make calls"; it is on one.
 - A second `/voice call` during a live call answers "Already on a call", that is harmless.
-- `call.sh` needs Linux (TIOCSTI, PipeWire/PulseAudio); on a Mac it hands over to [`macos/`](#macos).
+- **A session started without `claude.sh` cannot be called into.** `call.sh` finds that out before
+  the phone rings and says so. Claude Code inside an IDE panel (not a terminal) cannot be wrapped.
+- `call.sh` needs Linux (PipeWire/PulseAudio); on a Mac it hands over to [`macos/`](#macos).
   On Windows use [`windows/`](#windows).
 
 ### Security
 
-- **TIOCSTI** pushes bytes into a terminal's input as if they were typed. Linux 6.2 disabled it by
-  default (`dev.tty.legacy_tiocsti=0`) because it is a classic privilege-escalation trick: a program
-  running in your terminal, for example after `su` or inside a sandbox, can inject commands into the
-  shell that started it. Setting `legacy_tiocsti=1` brings that back for every process on the
-  machine. Only do it on a single-user machine you control, and set it back to `0` if you stop using
-  this project.
-- **sudo** is needed because the Claude session's terminal is not the controlling terminal of
-  `call.sh`. The sudoers rule above lets your user run one script as root. Anything running as your
-  user, including Claude itself, can use it to type into your Claude sessions, which could also
-  answer Claude's own permission prompts. That is why the rule points at a **root-owned copy**, and
-  why `type_into.py`:
-  - only types into terminals owned by the user who ran sudo;
+- **How typing works.** The wrapper `claude.sh` keeps a pipe `~/.claude-calls/<pid>.fifo` (the
+  folder is `0700`, the pipe `0600`: your user only); what is written there arrives in Claude Code
+  as keyboard input. No root, no TIOCSTI, no system setting. Anything running as your user,
+  including Claude itself, can type into your wrapped Claude sessions through it, which could also
+  answer Claude's own permission prompts. That is no more than it can already do to your account
+  (for example by editing `~/.bashrc`), and `type_into.py`:
+  - only uses a pipe that belongs to your user;
   - only types into processes that are Claude Code sessions (`~/.claude/sessions/<pid>.json`);
   - never types while the session is waiting on a prompt.
+- Earlier versions typed with TIOCSTI through sudo and needed `dev.tty.legacy_tiocsti=1`, which
+  lets every program on the machine push commands into the terminal that started it. If you set
+  that up, undo it: [Upgrading from the sudo version](#upgrading-from-the-sudo-version).
 - **The voice on the call is your Claude Code session** with all its access: files, shell, tools,
   secrets it can read. Whoever is on the line can ask it to do things. Call only yourself or people
   you fully trust with that session.
 - **Do not call strangers.** Unsolicited automated calls are spam, break Telegram's Terms of Service
   and will get the account limited or banned. `CALL_TO` is meant to be you.
 - Keep `.env` and `*.session` private: the session file is a full login to the Telegram account.
+
+### Upgrading from the sudo version
+
+Earlier versions typed into Claude's terminal with TIOCSTI through sudo. Nothing of that is used
+any more. If you followed the old install steps, undo them (this is the last time sudo is needed):
+
+```bash
+cd /path/to/claude-calls-telegram && git pull
+
+# 1. turn TIOCSTI back off (on kernels older than 6.2 the setting does not exist, skip it)
+sudo rm -f /etc/sysctl.d/90-tiocsti.conf
+sudo sysctl dev.tty.legacy_tiocsti=0
+
+# 2. remove the passwordless sudo rule and the root-owned copy of the old script
+sudo rm -f /etc/sudoers.d/claude-type-into /usr/local/libexec/claude-type-into.py
+
+# 3. start Claude Code through the wrapper from now on
+echo "alias claude='$PWD/claude.sh'" >> ~/.bashrc   # zsh: ~/.zshrc
+```
+
+Then delete the `TYPE_INTO=` line from `.env` (`call.sh` ignores it and reminds you), open a new
+terminal and restart your Claude Code sessions with `claude`. Check with `./call.sh --check` from
+a Claude Code session. The skill (`examples/SKILL.md`) does not change.
 
 ### Windows
 
@@ -204,7 +225,7 @@ Gotchas on Windows:
 - During the call the cables are your default devices, so other sounds of the PC go into the call.
   If the script was killed and your speakers or microphone are still the cables, run
   `windows\call.cmd restore`.
-- The Security notes above still hold, except the TIOCSTI and sudo parts: anything running as your
+- The Security notes above still hold, except that no wrapper is needed: anything running as your
   Windows user can type into your own console windows anyway.
 
 ### macOS
@@ -212,8 +233,8 @@ Gotchas on Windows:
 Experimental. The same call, without PipeWire, `sudo` or TIOCSTI. On a Mac `./call.sh` hands over
 to [`macos/call.py`](macos/call.py), so the commands and the skill stay the same. For the length of
 the call it makes two BlackHole devices your default output and input, and types `/voice call` into
-Claude Code through a small terminal wrapper, [`macos/claude.sh`](macos/claude.sh). No sudo, no
-Accessibility permission and no system settings are needed.
+Claude Code through the same small terminal wrapper as on Linux, [`claude.sh`](claude.sh). No sudo,
+no Accessibility permission and no system settings are needed.
 
 ```
 Claude speaks  -> BlackHole 2ch (output)  -> BlackHole 2ch (input)  -> microphone of the Telegram call
@@ -242,11 +263,12 @@ call library (ntgcalls) ships ready builds only for those; Python 3.10+; [Homebr
 3. Start Claude Code through the wrapper. The easiest way is an alias in `~/.zshrc`, then open a
    new terminal window and start `claude` as usual:
    ```bash
-   echo "alias claude='$PWD/macos/claude.sh'" >> ~/.zshrc
+   echo "alias claude='$PWD/claude.sh'" >> ~/.zshrc
    ```
    The wrapper runs the real `claude` in its own terminal and passes everything through, so
    nothing changes for you. It works in Terminal, iTerm2, Ghostty, Warp and the terminal of
-   VS Code or Cursor. A session started without it cannot be called into.
+   VS Code or Cursor. A session started without it cannot be called into. An older alias to
+   `macos/claude.sh` keeps working.
 4. Check, without calling anyone: `macos/call.sh --check` (from a Claude Code session it also checks
    the wrapper). If a device is not found, `macos/call.sh --list-devices` prints the names to put in
    `.env`.
@@ -263,11 +285,7 @@ Gotchas on macOS:
   and your speakers or microphone are still BlackHole, run `macos/call.sh restore`.
 - Intel Macs and macOS 13 or older: there is no ready build of ntgcalls, `pip install` will try to
   compile it and most likely fail.
-- How typing works: the wrapper keeps a pipe `~/.claude-calls/<pid>.fifo`, readable and writable by
-  your user only; what is written there arrives in Claude Code as keyboard input. The Security notes
-  above still hold, except the TIOCSTI and sudo parts: anything running as your Mac user can type
-  into your wrapped Claude sessions through it, which is no more than it can do to your terminal
-  anyway.
+- Typing works the same way as on Linux, through the wrapper's pipe, see [Security](#security).
 - The Antigravity (`agy`) part is still Linux only.
 
 ### Google Antigravity CLI (Gemini Live)
@@ -311,7 +329,8 @@ Claude Code звонит вам в Telegram. Телефон звонит обы�
   - `claude_ear`: сюда играет голос собеседника, его монитор служит микрофоном Claude;
   - `claude_mouth`: сюда говорит Claude, его монитор слышит собеседник.
 - `call.sh` создаёт эти устройства, ставит их по умолчанию и звонит. Когда собеседник берёт трубку,
-  скрипт впечатывает `/voice call` в терминал сессии Claude Code (`type_into.py`, TIOCSTI через sudo).
+  скрипт впечатывает `/voice call` в сессию Claude Code (`type_into.py`). Claude Code запускается через
+  маленькую обёртку [`claude.sh`](claude.sh), благодаря ей скрипт печатает в него без sudo.
   Когда звонок кончился, впечатывает `/voice hangup`, выгружает устройства и возвращает ваш звук.
 
 **Демо.** Вы даёте Claude долгую задачу и говорите: «позвони, когда закончишь». Через двадцать минут
@@ -327,8 +346,8 @@ Claude Code звонит вам в Telegram. Телефон звонит обы�
 - Свои `api_id` / `api_hash` с <https://my.telegram.org> (API development tools).
 - **Пользовательский** аккаунт Telegram, с которого звонить (второй или свой). Бот не подойдёт:
   боты не умеют личные звонки.
-- `sudo` и `sysctl dev.tty.legacy_tiocsti=1`, чтобы печатать в терминал Claude (сначала прочитайте
-  раздел «Безопасность»).
+- Claude Code, запущенный через [`claude.sh`](claude.sh) (псевдоним делает это за вас, см. «Установка»).
+  Ни sudo, ни системные настройки не нужны.
 
 ### Установка
 
@@ -344,23 +363,20 @@ cp .env.example .env && chmod 600 .env   # заполнить, см. ниже
 `login.py` создаёт `caller.session` (или имя из `TG_SESSION`). Это полноценный вход в аккаунт:
 держите файл при себе, он уже в `.gitignore`.
 
-Разрешить печать в терминал (что это значит, см. «Безопасность»):
+Запускайте Claude Code через обёртку, чтобы `call.sh` мог впечатать в него `/voice call`. Проще
+всего сделать псевдоним, открыть новый терминал и запускать `claude` как обычно:
 
 ```bash
-# 1. TIOCSTI выключен по умолчанию с Linux 6.2
-echo 'dev.tty.legacy_tiocsti = 1' | sudo tee /etc/sysctl.d/90-tiocsti.conf
-sudo sysctl --system
-
-# 2. копия type_into.py, принадлежащая root, чтобы никто не правил то, что идёт от root
-sudo install -o root -g root -m 0755 type_into.py /usr/local/libexec/claude-type-into.py
-
-# 3. sudo без пароля ровно для этого скрипта
-echo "$USER ALL=(root) NOPASSWD: /usr/bin/python3 -I /usr/local/libexec/claude-type-into.py *" |
-  sudo tee /etc/sudoers.d/claude-type-into
-sudo chmod 440 /etc/sudoers.d/claude-type-into && sudo visudo -c
+echo "alias claude='$PWD/claude.sh'" >> ~/.bashrc   # для zsh: ~/.zshrc
 ```
 
-и в `.env` прописать `TYPE_INTO=/usr/local/libexec/claude-type-into.py`.
+Обёртка запускает настоящий `claude` в собственном терминале и пропускает всё насквозь: те же
+клавиши, тот же размер окна, Ctrl+Z работает, код выхода тот же, что у Claude. Работает в любом
+терминале (GNOME Terminal, Konsole, kitty, Alacritty, tmux, терминал VS Code или Cursor). В сессии,
+запущенные до псевдонима, позвонить не получится: перезапустите их. Без псевдонима запускайте
+`/path/to/claude-calls-telegram/claude.sh` вместо `claude`.
+
+Ставили старую версию с sudo? См. «[Если стояла старая версия с sudo](#если-стояла-старая-версия-с-sudo)».
 
 ### `.env`
 
@@ -372,14 +388,13 @@ sudo chmod 440 /etc/sudoers.d/claude-type-into && sudo visudo -c
 | `RING` | сколько секунд звонить, по умолчанию 45 |
 | `MAXLEN` | потолок разговора в секундах, по умолчанию 1800 |
 | `TYPE_WAIT` | сколько секунд ждать конца хода Claude перед печатью, по умолчанию 20 |
-| `TYPE_INTO` | путь к `type_into.py` для sudo, по умолчанию тот, что в репозитории |
 | `BEFORE_CALL`, `AFTER_CALL` | необязательные команды до и после звонка, например погасить и снова поднять другой скрипт на той же сессии |
 | `PY` | Python из venv, по умолчанию `.venv/bin/python` |
 
-Проверить настройку без звонка:
+Проверить настройку без звонка (из сессии Claude Code заодно проверит обёртку):
 
 ```bash
-.venv/bin/python call.py --check
+./call.sh --check
 ```
 
 ### Запуск
@@ -425,31 +440,54 @@ sudo chmod 440 /etc/sudoers.d/claude-type-into && sudo visudo -c
 - Голосовой помощник в звонке не видит указаний, написанных текстом до звонка (язык, роль,
   запретные темы). Ещё он может сказать «позвонить не могу»: это неправда, он уже в звонке.
 - Повторный `/voice call` при живом разговоре отвечает «Already on a call», это не страшно.
-- `call.sh` рассчитан на Linux (TIOCSTI, PipeWire/PulseAudio); на Маке он передаёт работу
+- **В сессию, запущенную без `claude.sh`, позвонить нельзя.** `call.sh` выясняет это до гудка и
+  пишет, что делать. Claude Code в панели IDE (не в терминале) обернуть не получится.
+- `call.sh` рассчитан на Linux (PipeWire/PulseAudio); на Маке он передаёт работу
   [`macos/`](#macos-1). На Windows есть [`windows/`](#windows-1).
 
 ### Безопасность
 
-- **TIOCSTI** подкладывает байты во ввод терминала, как будто их набрали с клавиатуры. С Linux 6.2
-  он выключен по умолчанию (`dev.tty.legacy_tiocsti=0`): это классический способ повысить права.
-  Программа в вашем терминале, например после `su` или в песочнице, может впечатать команды в
-  оболочку, которая её запустила. `legacy_tiocsti=1` возвращает эту возможность всем процессам
-  машины. Включайте только на своей однопользовательской машине и верните `0`, если проект больше
-  не нужен.
-- **sudo** нужен, потому что терминал сессии Claude не управляющий терминал `call.sh`. Правило
-  sudoers выше даёт вашему пользователю запускать один скрипт от root. Всё, что работает от вашего
-  пользователя, включая самого Claude, сможет печатать в ваши сессии Claude, а значит и отвечать на
-  его же запросы разрешений. Поэтому правило указывает на **копию, принадлежащую root**, а
-  `type_into.py`:
-  - печатает только в терминалы пользователя, который вызвал sudo;
-  - только в процессы, которые являются сессиями Claude Code (`~/.claude/sessions/<pid>.json`);
+- **Как работает печать.** Обёртка `claude.sh` держит канал `~/.claude-calls/<pid>.fifo` (папка
+  `0700`, канал `0600`: только ваш пользователь); что туда записано, приходит в Claude Code как ввод
+  с клавиатуры. Ни root, ни TIOCSTI, ни системных настроек. Всё, что работает от вашего пользователя,
+  включая самого Claude, может через канал печатать в ваши сессии Claude под обёрткой, а значит и
+  отвечать на его же запросы разрешений. Это не больше того, что оно и так может сделать с вашей
+  учётной записью (например, поправить `~/.bashrc`), а `type_into.py`:
+  - берёт только канал, который принадлежит вашему пользователю;
+  - печатает только в процессы, которые являются сессиями Claude Code (`~/.claude/sessions/<pid>.json`);
   - никогда не печатает, пока сессия ждёт ответа на запрос.
+- Прежние версии печатали через TIOCSTI с sudo и требовали `dev.tty.legacy_tiocsti=1`, а это
+  позволяет любой программе на машине подкладывать команды в терминал, который её запустил. Если
+  вы это настраивали, откатите: «[Если стояла старая версия с sudo](#если-стояла-старая-версия-с-sudo)».
 - **Голос в трубке и есть ваша сессия Claude Code** со всеми её доступами: файлы, оболочка,
   инструменты, секреты, которые она может прочитать. Кто на линии, тот может попросить её что-то
   сделать. Звоните только себе или людям, которым доверяете эту сессию.
 - **Не звоните незнакомым.** Непрошеные автоматические звонки это спам и нарушение условий Telegram,
   аккаунт ограничат или забанят. `CALL_TO` задуман как вы сами.
 - Держите `.env` и `*.session` при себе: файл сессии даёт полный вход в аккаунт Telegram.
+
+### Если стояла старая версия с sudo
+
+Прежние версии печатали в терминал Claude через TIOCSTI с sudo. Теперь ничего из этого не нужно.
+Если вы ставили по старой инструкции, откатите её (sudo понадобится в последний раз):
+
+```bash
+cd /path/to/claude-calls-telegram && git pull
+
+# 1. снова выключить TIOCSTI (на ядрах старше 6.2 такой настройки нет, пропустите)
+sudo rm -f /etc/sysctl.d/90-tiocsti.conf
+sudo sysctl dev.tty.legacy_tiocsti=0
+
+# 2. убрать правило sudo без пароля и копию старого скрипта, принадлежащую root
+sudo rm -f /etc/sudoers.d/claude-type-into /usr/local/libexec/claude-type-into.py
+
+# 3. дальше запускать Claude Code через обёртку
+echo "alias claude='$PWD/claude.sh'" >> ~/.bashrc   # для zsh: ~/.zshrc
+```
+
+Потом удалите строку `TYPE_INTO=` из `.env` (`call.sh` её не использует и напомнит), откройте новый
+терминал и перезапустите сессии Claude Code командой `claude`. Проверка: `./call.sh --check` из
+сессии Claude Code. Скилл (`examples/SKILL.md`) менять не нужно.
 
 ### Windows
 
@@ -489,7 +527,7 @@ Telegram играет   -> CABLE-A Input  -> CABLE-A Output -> микрофон 
 - Во время звонка кабели стоят устройствами по умолчанию, и любой другой звук компьютера уходит в
   звонок. Если скрипт убили, а колонки или микрофон так и остались кабелями, запустите
   `windows\call.cmd restore`.
-- Раздел «Безопасность» выше в силе, кроме частей про TIOCSTI и sudo: всё, что работает от вашего
+- Раздел «Безопасность» выше в силе, только обёртка здесь не нужна: всё, что работает от вашего
   пользователя Windows, и так может печатать в ваши консольные окна.
 
 ### macOS
@@ -497,8 +535,8 @@ Telegram играет   -> CABLE-A Input  -> CABLE-A Output -> микрофон 
 Экспериментально. Тот же звонок, но без PipeWire, `sudo` и TIOCSTI. На Маке `./call.sh` сам передаёт
 работу [`macos/call.py`](macos/call.py), поэтому команды и скилл те же. На время звонка скрипт делает
 два устройства BlackHole выходом и входом звука по умолчанию и впечатывает `/voice call` в Claude Code
-через маленькую обёртку терминала [`macos/claude.sh`](macos/claude.sh). Не нужны ни sudo, ни
-разрешение «Универсальный доступ», ни системные настройки.
+через ту же маленькую обёртку терминала, что и на Linux, [`claude.sh`](claude.sh). Не нужны ни sudo,
+ни разрешение «Универсальный доступ», ни системные настройки.
 
 ```
 Claude говорит    -> BlackHole 2ch (выход)  -> BlackHole 2ch (вход)  -> микрофон звонка Telegram
@@ -528,11 +566,12 @@ Telegram играет   -> BlackHole 16ch (выход) -> BlackHole 16ch (вхо
 3. Запускайте Claude Code через обёртку. Проще всего добавить псевдоним в `~/.zshrc`, открыть новое
    окно терминала и запускать `claude` как обычно:
    ```bash
-   echo "alias claude='$PWD/macos/claude.sh'" >> ~/.zshrc
+   echo "alias claude='$PWD/claude.sh'" >> ~/.zshrc
    ```
    Обёртка запускает настоящий `claude` в собственном терминале и пропускает всё насквозь, для вас
    ничего не меняется. Работает в Терминале, iTerm2, Ghostty, Warp и терминале VS Code или Cursor.
-   В сессию, запущенную без обёртки, позвонить не получится.
+   В сессию, запущенную без обёртки, позвонить не получится. Старый псевдоним на `macos/claude.sh`
+   тоже работает.
 4. Проверка без звонка: `macos/call.sh --check` (из сессии Claude Code заодно проверит обёртку).
    Если устройство не нашлось, `macos/call.sh --list-devices` покажет имена, которые вписать в `.env`.
 5. Звонок из сессии Claude Code: `./call.sh` фоном, `./call.sh hangup` чтобы положить трубку, ровно
@@ -548,11 +587,7 @@ Telegram играет   -> BlackHole 16ch (выход) -> BlackHole 16ch (вхо
   микрофон так и остались BlackHole, запустите `macos/call.sh restore`.
 - Маки на Intel и macOS 13 и старше: готовой сборки ntgcalls нет, `pip install` попробует собрать её
   сам и, скорее всего, не сможет.
-- Как работает печать: обёртка держит канал `~/.claude-calls/<pid>.fifo`, доступный только вашему
-  пользователю; что туда записано, приходит в Claude Code как ввод с клавиатуры. Раздел «Безопасность»
-  выше в силе, кроме частей про TIOCSTI и sudo: всё, что работает от вашего пользователя Mac, сможет
-  через канал печатать в ваши сессии Claude под обёрткой, но оно и так может делать это с вашим
-  терминалом.
+- Печать работает так же, как на Linux, через канал обёртки, см. «Безопасность».
 - Часть для Antigravity (`agy`) пока только для Linux.
 
 ### Google Antigravity CLI (Gemini Live)

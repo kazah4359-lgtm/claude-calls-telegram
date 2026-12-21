@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""macOS: run Claude Code inside a small terminal wrapper, so call.sh can type into it.
+"""Run Claude Code inside a small terminal wrapper, so call.sh can type into it (Linux, macOS).
 
-  macos/claude.sh [claude arguments...]
+  ./claude.sh [claude arguments...]
 
-Start Claude Code through this wrapper (or `alias claude=/path/to/macos/claude.sh` in
-~/.zshrc) and everything works as usual: same terminal, same keys, same window size.
+Start Claude Code through this wrapper (or `alias claude=/path/to/claude.sh` in ~/.bashrc
+or ~/.zshrc) and everything works as usual: same terminal, same keys, same window size.
 The only difference: the wrapper also listens on a private pipe
 ~/.claude-calls/<wrapper pid>.fifo, and whatever is written there arrives in Claude Code
-as if it was typed on the keyboard. macos/type_into.py writes `/voice call` there.
+as if it was typed on the keyboard. type_into.py writes `/voice call` there.
 
-Why: macOS has no way to type into another program's terminal without root (TIOCSTI)
-or Accessibility permission plus a window in focus (System Events keystrokes). The
-wrapper owns Claude's terminal, so it needs neither, and it works in any terminal app:
-Terminal, iTerm2, Ghostty, Warp, the terminal tab of VS Code or Cursor.
+Why: typing into another program's terminal otherwise needs root. On Linux that is
+TIOCSTI through sudo plus `sysctl dev.tty.legacy_tiocsti=1`, which weakens the whole
+machine; on macOS it is root (TIOCSTI) or Accessibility permission plus a window in focus.
+The wrapper owns Claude's terminal, so it needs none of that, and it works in any
+terminal: GNOME Terminal, Konsole, kitty, Alacritty, tmux, the terminal of VS Code or
+Cursor, and on a Mac Terminal, iTerm2, Ghostty, Warp.
 
 The pipe and its folder are readable and writable by your user only. Anything that
 runs as your user can type into your Claude sessions through it, see README, Security.
@@ -53,7 +55,8 @@ def private_dir(path):
 
 def find_claude():
     """The real claude program, never this wrapper (an alias does not count, a symlink might)."""
-    me = {os.path.realpath(os.path.join(HERE, n)) for n in ('claude.sh', 'claude_pty.py')}
+    me = {os.path.realpath(os.path.join(HERE, n))
+          for n in ('claude.sh', 'claude_pty.py', os.path.join('macos', 'claude.sh'))}
     cand = os.environ.get('CLAUDE_BIN') or shutil.which('claude')
     if cand and os.path.realpath(cand) not in me:
         return cand

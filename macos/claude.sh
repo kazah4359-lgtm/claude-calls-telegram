@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# macOS: start Claude Code through a small terminal wrapper, so call.sh can type
-# `/voice call` into it without sudo or Accessibility permission (see README, macOS).
-#
-#   macos/claude.sh [claude arguments...]
-#
-# Easiest: add to ~/.zshrc
-#   alias claude=/path/to/claude-calls-telegram/macos/claude.sh
-# Details: macos/claude.sh --wrapper-help
-HERE="$(cd "$(dirname "$0")" && pwd)"
-PY="$HERE/../.venv/bin/python"
-[ -x "$PY" ] || PY=python3
-exec "$PY" -I "$HERE/claude_pty.py" "$@"
+# The wrapper moved to ../claude.sh (it works on Linux too). This stays so an existing
+# `alias claude=.../macos/claude.sh` keeps working.
+# follow symlinks (e.g. ~/bin/claude -> this file) to find the repo; no readlink -f on old macOS
+src=$0
+while [ -L "$src" ]; do
+  d=$(cd "$(dirname "$src")" && pwd); src=$(readlink "$src")
+  case $src in /*) ;; *) src=$d/$src ;; esac
+done
+exec "$(cd "$(dirname "$src")/.." && pwd)/claude.sh" "$@"

@@ -22,9 +22,11 @@ Install: copy this file to `~/.claude/skills/call-me/SKILL.md` and replace
    /path/to/claude-calls-telegram/call.sh
    ```
    On Windows use `/path/to/claude-calls-telegram/windows/call.sh` instead (and
-   `windows/call.sh hangup` below). On a Mac `call.sh` works as is (this session must have
-   been started through `macos/claude.sh`). The script finds this session's pid by itself. `/voice call` can only start once your
-   turn is over: if you keep working, the user picks up and hears silence.
+   `windows/call.sh hangup` below). On a Mac `call.sh` works as is. On Linux and on a Mac this
+   session must have been started through `claude.sh` (the user's `claude` alias does that);
+   if not, `call.sh` says so before ringing: tell the user. The script finds this session's pid
+   by itself. `/voice call` can only start once your turn is over: if you keep working, the user
+   picks up and hears silence.
 3. The script rings for 45 s (`RING`), and when the user answers types `/voice call` here.
 4. Talk. The user's words arrive as voice-call messages; answer briefly, your answers are spoken.
 5. Hang up when the user says goodbye or the talk is done:

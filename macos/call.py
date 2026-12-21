@@ -24,7 +24,7 @@ is a loop: what is played into it comes out of its microphone side.
 Flow: make MAC_PLAYBACK / MAC_RECORDING the macOS default output and input (Claude Code
 uses the defaults; switched with SwitchAudioSource), ring CALL_TO, type `/voice call` into
 Claude Code when the person picks up, type `/voice hangup` when the call ends, then put
-your devices back. Typing needs Claude Code to run inside macos/claude.sh. No sudo, no
+your devices back. Typing needs Claude Code to run inside the wrapper claude.sh. No sudo, no
 Accessibility permission, no system settings.
 """
 import json
@@ -38,19 +38,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+import type_into as _ti  # noqa: E402  (the claude.sh wrapper's pipe, shared with Linux)
 from call import hangup_file, load_env  # noqa: E402
 
-
-def _mac_type_into():
-    # by path: the repo root has a type_into.py of its own (the Linux one)
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('mac_type_into', os.path.join(HERE, 'type_into.py'))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-_ti = _mac_type_into()
 NO_WRAPPER, alive, ancestors, find_pipe = _ti.NO_WRAPPER, _ti.alive, _ti.ancestors, _ti.find_pipe
 
 STATE = os.path.join(ROOT, '.mac_audio_state.json')
@@ -184,7 +174,7 @@ def find_claude():
 
 def type_into(pid, text):
     r = subprocess.run(
-        [sys.executable, '-I', os.path.join(HERE, 'type_into.py'),
+        [sys.executable, '-I', os.path.join(ROOT, 'type_into.py'),
          '--wait-idle', os.environ.get('TYPE_WAIT', '20'), str(pid), text],
         capture_output=True, text=True, encoding='utf-8', errors='replace')
     for line in (r.stdout + r.stderr).splitlines():
