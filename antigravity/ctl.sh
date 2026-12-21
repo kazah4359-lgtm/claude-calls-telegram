@@ -84,7 +84,9 @@ case "$ACTION" in
     esac
     save_env_key VOICE_SPEAKER "$norm"
     if inject_cmd "/voice speaker $norm"; then
-      echo "voice switched live to $norm"
+      # Gemini Live fixes the voice when a live session starts, so pty_bridge.py restarts
+      # live mode once the current reply is over. Do not claim the voice changed already.
+      echo "voice change to $norm queued: it starts about 2 s after you finish speaking (live mode restarts, the call stays up)"
     else
       echo "saved VOICE_SPEAKER=$norm in .env (no active live call)"
     fi

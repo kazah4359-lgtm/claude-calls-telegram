@@ -42,6 +42,11 @@ Change voice, speed, volume, or duplex during an active call (add `--once` to sk
 /path/to/claude-calls-telegram/antigravity/ctl.sh hangup
 ```
 
+A new voice starts about 2 s after the current reply ends: Gemini Live fixes the voice when a
+live session starts, so the bridge restarts live mode (the Telegram call stays up). The person on
+the call can also send the calling account a Telegram message such as `Finn`, `female`,
+`speed 1.3` or `voices`.
+
 ## Diagnostics
 
 ```bash
