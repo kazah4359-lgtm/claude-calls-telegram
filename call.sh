@@ -3,6 +3,7 @@
 #
 #   ./call.sh [CLAUDE_PID]   place the call; run it in the BACKGROUND and end Claude's turn
 #   ./call.sh hangup         hang up politely (leave_call)
+#   ./call.sh --check        offline self-check: pactl, the claude.sh wrapper, env, session
 #   ./call.sh --help
 #
 # CLAUDE_PID: pid of the `claude` process whose voice goes on the call. If omitted,
@@ -13,6 +14,7 @@
 # ring CALL_TO, type `/voice call` into Claude when the person picks up, type
 # `/voice hangup` when the call ends (Claude's voice mode does not stop by itself),
 # then unload the sinks and restore the previous default devices.
+# Typing needs Claude Code to run inside the wrapper ./claude.sh. No sudo, no TIOCSTI.
 set -u
 # macOS has neither PipeWire nor /proc: the Mac version does the same job (README, macOS)
 if [ "$(uname -s)" = Darwin ]; then exec "$(dirname "$0")/macos/call.sh" "$@"; fi
@@ -22,17 +24,13 @@ DIR=$PWD
 # shellcheck source=/dev/null
 if [ -f .env ]; then set -a; . ./.env; set +a; fi
 PY=${PY:-.venv/bin/python}
-TYPE_INTO=${TYPE_INTO:-$DIR/type_into.py}
+# TYPE_INTO used to point at a root-owned copy of the old sudo script: never run that
+if [ -n "${TYPE_INTO:-}" ]; then
+  echo "note: TYPE_INTO in .env is no longer used (no sudo now), remove it (README, Upgrading from the sudo version)" >&2
+fi
+TYPE_INTO=$DIR/type_into.py
 PIDFILE=${CALL_PIDFILE:-$DIR/.call.pid}
 export CALL_PIDFILE=$PIDFILE
-
-case "${1:-}" in
-  -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  hangup)
-    [ -s "$PIDFILE" ] || { echo "no call in progress"; exit 1; }
-    kill -INT "$(cat "$PIDFILE")" && echo "hanging up"
-    exit ;;
-esac
 
 find_claude() {
   local p=$$
@@ -42,14 +40,39 @@ find_claude() {
   done
   return 1
 }
+
+case "${1:-}" in
+  -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --check)
+    ok=0
+    if command -v pactl >/dev/null; then echo "pactl         ok"
+    else echo "pactl         MISSING (install pipewire-pulse or pulseaudio-utils)"; ok=1; fi
+    if pid=$(find_claude); then
+      if pipe=$(python3 -I "$TYPE_INTO" --find "$pid"); then echo "claude.sh     ok, pipe $pipe"
+      else echo "claude.sh     NOT USED: ${pipe#no pipe: }"; ok=1; fi
+    else
+      echo "claude.sh     not run from a Claude Code session, not checked"
+    fi
+    "$PY" -I call.py --check || ok=1
+    exit "$ok" ;;
+  hangup)
+    [ -s "$PIDFILE" ] || { echo "no call in progress"; exit 1; }
+    kill -INT "$(cat "$PIDFILE")" && echo "hanging up"
+    exit ;;
+esac
+
 CLAUDE_PID=${1:-$(find_claude)} ||
   { echo "usage: call.sh [CLAUDE_PID] (could not find the Claude Code session pid)" >&2; exit 2; }
 [ -d "/proc/$CLAUDE_PID" ] || { echo "no process $CLAUDE_PID" >&2; exit 2; }
 [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null &&
   { echo "a call is already in progress" >&2; exit 2; }
+# find out before the phone rings, not after: no wrapper, nothing can type /voice call
+if ! msg=$(python3 -I "$TYPE_INTO" --find "$CLAUDE_PID"); then
+  echo "${msg#no pipe: }" >&2; exit 2
+fi
 
-type_into() {  # type a line into Claude's terminal (root: TIOCSTI), see README, Security
-  sudo -n python3 -I "$TYPE_INTO" --wait-idle "${TYPE_WAIT:-20}" "$CLAUDE_PID" "$1"
+type_into() {  # type a line into Claude through the claude.sh wrapper's pipe, see README
+  python3 -I "$TYPE_INTO" --wait-idle "${TYPE_WAIT:-20}" "$CLAUDE_PID" "$1"
 }
 
 # optional hooks, e.g. stop another process that uses the same Telegram session

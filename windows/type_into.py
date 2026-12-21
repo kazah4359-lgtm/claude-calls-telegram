@@ -3,7 +3,7 @@
 
   python -I windows/type_into.py [--wait-idle SECONDS] <PID> "/voice call"
 
-The Windows counterpart of ../type_into.py. Instead of TIOCSTI it attaches to the
+The Windows counterpart of ../type_into.py. Instead of the claude.sh wrapper it attaches to the
 console of the Claude Code process (AttachConsole) and writes key events into its
 input buffer (WriteConsoleInputW), as if they were typed on the keyboard. This works
 for Windows Terminal, PowerShell and cmd windows, needs no administrator rights and
