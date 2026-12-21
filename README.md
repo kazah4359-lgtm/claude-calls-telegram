@@ -295,7 +295,7 @@ The [`antigravity/`](antigravity/) directory adds standalone support for **Googl
 - **No `sudo`, no `TIOCSTI`**: [`antigravity/pty_bridge.py`](antigravity/pty_bridge.py) spawns `agy` inside its own PTY and bridges audio via `agy_ear` / `agy_mouth` null sinks.
 - **Fast replies**: launches `agy` with `--model gemini-helium --effort low` by default (does not overwrite your global `agy` settings).
 - **Call-aware priming + custom agent**: runs a short priming turn while the phone is ringing so Gemini Live knows it is on a Telegram call (and won't tell you to click a "gear icon"). Copy [`antigravity/examples/agent.md`](antigravity/examples/agent.md) to `~/.gemini/config/agents/tg-call/agent.md` and [`antigravity/examples/SKILL.md`](antigravity/examples/SKILL.md) to `~/.gemini/config/skills/agy-call/SKILL.md`.
-- **Live mid-call voice switching**: run [`antigravity/ctl.sh`](antigravity/ctl.sh) (or ask the agent during the call!) to switch among the 9 Gemini Live voices (`Arlo`, `Finn`, `Gero`, `Olin`, `Fola`, `Lora`, `Cleo`, `Tari`, `Neno`), playback speed, volume, or full-duplex barge-in. When switching speakers mid-call, `pty_bridge.py` seamlessly bounces `/voice stop` -> `/voice live` (~1.5 s) without dropping the Telegram call.
+- **Live mid-call voice switching**: switch among the 9 Gemini Live voices (`Arlo`, `Finn`, `Gero`, `Olin`, `Fola`, `Lora`, `Cleo`, `Tari`, `Neno`), playback speed, volume, or full-duplex barge-in during the call, see [Changing the voice during a call](#changing-the-voice-during-a-call).
 - **Auto-hangup**: when voice chat ends (`Stopped voice chat`), the bridge sends `SIGINT` to `call.py` for a polite `leave_call`.
 
 Quick start (reuses the repo's `.venv`, `.env`, and `caller.session`):
@@ -308,6 +308,35 @@ cp antigravity/.env.example antigravity/.env   # optional overrides (voice, spee
 ./antigravity/ctl.sh speaker Finn              # switch voice live mid-call
 ./antigravity/call.sh hangup                   # hang up politely
 ```
+
+#### Changing the voice during a call
+
+Gemini Live picks its voice when a live session starts and cannot change it inside a running
+session (the Live API takes the voice only in the session setup). So a new voice needs a new live
+session. `pty_bridge.py` does this for you: it types `/voice speaker <Name>`, then `/voice stop` and
+`/voice live`. The `agy` conversation stays the same, so the new voice remembers what you talked
+about, and the Telegram call stays up. You hear about 1-2 s of silence, then the new voice; it may
+wait for you to say something first.
+
+Three ways to ask for it, all go through the same queue:
+
+1. **Telegram message (works always).** While the call is on, send the calling account an ordinary
+   text message from the phone you are talking on: a voice name (`Finn`, or in Cyrillic `Финн`),
+   `male` / `female` (next voice of that kind), `speed 1.3`, `volume 80`, or `voices` for the list.
+   It answers in the chat. This does not depend on Gemini understanding you. Turn it off with
+   `TG_CONTROL=0`.
+2. **By voice.** Ask Gemini "switch to Lora". It runs `ctl.sh speaker Lora`; this needs the
+   `tg-call` agent from `examples/agent.md` (it lets commands run without asking), with the real
+   path to `ctl.sh` in it. When you resume a conversation (`-r`) the agent and the priming turn are
+   skipped, so asking by voice may not work there; use a message.
+3. **From a terminal:** `./antigravity/ctl.sh speaker Finn`.
+
+The restart waits until the agent has finished its turn and Gemini has stopped speaking (no
+`esc to cancel`, `speaking` or `thinking` in agy's screen for `VOICE_SWITCH_QUIET` seconds, at most
+`VOICE_SWITCH_MAX_WAIT`), so it does not cut the reply off. A stop that the bridge makes itself no
+longer hangs up the Telegram call. If your `agy` already applies `/voice speaker` without a restart,
+set `VOICE_SWITCH_RESTART=0`. If the voice does not change, look at the bridge output in the
+terminal and at `antigravity/agy.log`.
 
 ### License
 
@@ -597,7 +626,7 @@ Telegram играет   -> BlackHole 16ch (выход) -> BlackHole 16ch (вхо
 - **Без `sudo` и `TIOCSTI`**: [`antigravity/pty_bridge.py`](antigravity/pty_bridge.py) запускает `agy` прямо в собственном PTY и прокидывает звук через отдельные null-sink'и `agy_ear` / `agy_mouth`.
 - **Быстрые ответы**: по умолчанию запускает `agy` с `--model gemini-helium --effort low` (глобальный дефолт `agy` не меняется).
 - **Контекст звонка и кастомный агент**: пока идёт гудок, делает короткий прайминг, чтобы Gemini Live понимал, что это звонок в Telegram (и не отправлял в «шестерёнку настроек»). Скопируйте [`antigravity/examples/agent.md`](antigravity/examples/agent.md) в `~/.gemini/config/agents/tg-call/agent.md`, а [`antigravity/examples/SKILL.md`](antigravity/examples/SKILL.md) в `~/.gemini/config/skills/agy-call/SKILL.md`.
-- **Смена голоса прямо во время разговора**: через [`antigravity/ctl.sh`](antigravity/ctl.sh) (или просто попросив агента голосом) можно на лету менять любой из 9 голосов Gemini Live (`Arlo`, `Finn`, `Gero`, `Olin`, `Fola`, `Lora`, `Cleo`, `Tari`, `Neno`), скорость, громкость и full-duplex. При смене голоса мост сам бесшовно перезапускает `/voice stop` -> `/voice live` (~1.5 сек), не сбрасывая звонок в Telegram.
+- **Смена голоса прямо во время разговора**: любой из 9 голосов Gemini Live (`Arlo`, `Finn`, `Gero`, `Olin`, `Fola`, `Lora`, `Cleo`, `Tari`, `Neno`), скорость, громкость и full-duplex меняются во время звонка, см. [Смена голоса во время звонка](#смена-голоса-во-время-звонка).
 - **Автосброс**: когда голосовой чат завершается (`Stopped voice chat`), мост сам отправляет `SIGINT` в `call.py` для вежливого `leave_call`.
 
 Быстрый старт (переиспользует `.venv`, `.env` и `caller.session` из корня репозитория):
@@ -610,6 +639,35 @@ cp antigravity/.env.example antigravity/.env   # опционально: гол�
 ./antigravity/ctl.sh speaker Finn              # сменить голос прямо во время звонка
 ./antigravity/call.sh hangup                   # вежливо положить трубку
 ```
+
+#### Смена голоса во время звонка
+
+Gemini Live выбирает голос, когда начинается живая сессия, и внутри идущей сессии сменить его не
+может (Live API принимает голос только в настройках при старте сессии). Значит, для нового голоса
+нужна новая живая сессия. `pty_bridge.py` делает это сам: набирает `/voice speaker <Имя>`, потом
+`/voice stop` и `/voice live`. Разговор в `agy` остаётся тем же, так что новый голос помнит, о чём
+говорили, а звонок в Telegram не обрывается. В трубке будет 1-2 секунды тишины, потом новый голос;
+возможно, он подождёт, пока вы что-нибудь скажете.
+
+Попросить можно тремя способами, все идут в одну очередь:
+
+1. **Сообщением в Telegram (работает всегда).** Во время звонка отправьте звонящему аккаунту
+   обычное сообщение с того телефона, по которому говорите: имя голоса (`Finn` или `Финн`),
+   `мужской` / `женский` (следующий голос этого типа), `скорость 1.3`, `громкость 80` или
+   `голоса` (список). Ответ придёт в чат. Это не зависит от того, понял ли вас Gemini. Выключается
+   через `TG_CONTROL=0`.
+2. **Голосом.** Скажите Gemini «смени голос на Лору». Он запустит `ctl.sh speaker Lora`; для этого
+   нужен агент `tg-call` из `examples/agent.md` (он разрешает команды без подтверждения) с настоящим
+   путём к `ctl.sh`. При продолжении старого разговора (`-r`) агент и прайминг не включаются, и
+   голосом может не сработать; тогда пишите сообщением.
+3. **Из терминала:** `./antigravity/ctl.sh speaker Finn`.
+
+Перезапуск ждёт, пока агент закончит ход и Gemini договорит (на экране agy нет `esc to cancel`,
+`speaking` или `thinking` в течение `VOICE_SWITCH_QUIET` секунд, но не дольше
+`VOICE_SWITCH_MAX_WAIT`), чтобы не обрывать ответ на полуслове. Остановка, которую мост делает сам,
+больше не кладёт трубку в Telegram. Если ваш `agy` уже меняет голос по `/voice speaker` без
+перезапуска, поставьте `VOICE_SWITCH_RESTART=0`. Если голос не сменился, смотрите вывод моста в
+терминале и `antigravity/agy.log`.
 
 ### Лицензия
 

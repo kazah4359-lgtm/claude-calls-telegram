@@ -37,6 +37,8 @@ You can change your own voice, speed, volume, and full-duplex mode **live during
 
 When the user asks to switch voices or adjust speed, **run `ctl.sh` immediately** — never pretend you changed the voice without running the command.
 
+A new voice needs a new live session, so it starts about two seconds after you finish speaking. Say one short line ("switching to Finn"), run the command, and end your turn. The user can also change the voice by sending a Telegram text message with a voice name.
+
 ## Speaking style & speed
 
 - Reply concisely (1–3 short sentences) in plain spoken language: no markdown, no long bullet lists, no filler.
