@@ -7,7 +7,7 @@ to two PulseAudio/PipeWire null sinks, so Claude Code's `/voice call` can talk t
 
 Normally started by call.sh, which creates the sinks and types `/voice call` into Claude.
 On Windows it is started by windows/call.py, and the two "sinks" are virtual audio cables
-(VB-Audio), see README, Windows.
+(VB-Audio), see README, Windows. On macOS by macos/call.py, with two BlackHole devices.
 
 Prints one event per line on stdout:
   CALLING
@@ -35,9 +35,10 @@ Env (call.sh loads them from .env):
   CALL_PIDFILE             where to write this process' pid (default .call.pid)
   CALL_HANGUP_FILE         hang up when this file appears (default .call.hangup)
   MOUTH_DEVICE             microphone of the Telegram call, i.e. where Claude's voice comes
-                           out (Linux: claude_mouth.monitor, Windows: CABLE Output)
+                           out (Linux: claude_mouth.monitor, Windows: CABLE Output,
+                           macOS: BlackHole 2ch)
   EAR_DEVICE               speaker of the Telegram call, i.e. where the caller's voice goes
-                           (Linux: claude_ear, Windows: CABLE-A Input)
+                           (Linux: claude_ear, Windows: CABLE-A Input, macOS: BlackHole 16ch)
 """
 import asyncio
 import os
@@ -46,10 +47,16 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WINDOWS = sys.platform == 'win32'
+MACOS = sys.platform == 'darwin'
 # Default devices of the Telegram call. Linux: monitors of the null sinks made by call.sh.
 # Windows: two virtual audio cables, VB-CABLE and VB-CABLE A (see README, Windows).
-DEFAULT_MOUTH = 'CABLE Output' if WINDOWS else 'claude_mouth.monitor'
-DEFAULT_EAR = 'CABLE-A Input' if WINDOWS else 'claude_ear'
+# macOS: two BlackHole loopback devices, 2ch and 16ch (see README, macOS).
+if WINDOWS:
+    DEFAULT_MOUTH, DEFAULT_EAR = 'CABLE Output', 'CABLE-A Input'
+elif MACOS:
+    DEFAULT_MOUTH, DEFAULT_EAR = 'BlackHole 2ch', 'BlackHole 16ch'
+else:
+    DEFAULT_MOUTH, DEFAULT_EAR = 'claude_mouth.monitor', 'claude_ear'
 
 
 def load_env():
@@ -144,6 +151,9 @@ def check():
         elif WINDOWS:
             audio, ok = ('virtual cables not found, install VB-CABLE and VB-CABLE A '
                          'or set MOUTH_DEVICE/EAR_DEVICE (see --list-devices)'), False
+        elif MACOS:
+            audio, ok = ('BlackHole devices not found, install BlackHole 2ch and 16ch '
+                         'or set MOUTH_DEVICE/EAR_DEVICE (see --list-devices)'), False
         else:
             audio = 'sinks not loaded yet (call.sh creates them)'
     except Exception as e:
@@ -164,8 +174,8 @@ async def main():
     mouth, ear = find_devices()
     if not (mouth and ear):
         names = '/'.join(device_names())
-        hint = ('install the virtual cables or set MOUTH_DEVICE/EAR_DEVICE, see call.py '
-                '--list-devices' if WINDOWS else 'run call.sh (it creates the sinks)')
+        hint = ('install the virtual devices or set MOUTH_DEVICE/EAR_DEVICE, see call.py '
+                '--list-devices' if WINDOWS or MACOS else 'run call.sh (it creates the sinks)')
         sys.exit(f'no audio devices {names}: {hint}')
 
     client = TelegramClient(session_path(), int(need('TG_API_ID')), need('TG_API_HASH'))

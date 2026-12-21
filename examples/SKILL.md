@@ -22,7 +22,8 @@ Install: copy this file to `~/.claude/skills/call-me/SKILL.md` and replace
    /path/to/claude-calls-telegram/call.sh
    ```
    On Windows use `/path/to/claude-calls-telegram/windows/call.sh` instead (and
-   `windows/call.sh hangup` below). The script finds this session's pid by itself. `/voice call` can only start once your
+   `windows/call.sh hangup` below). On a Mac `call.sh` works as is (this session must have
+   been started through `macos/claude.sh`). The script finds this session's pid by itself. `/voice call` can only start once your
    turn is over: if you keep working, the user picks up and hears silence.
 3. The script rings for 45 s (`RING`), and when the user answers types `/voice call` here.
 4. Talk. The user's words arrive as voice-call messages; answer briefly, your answers are spoken.
@@ -37,7 +38,8 @@ Install: copy this file to `~/.claude/skills/call-me/SKILL.md` and replace
 
 - Wait for the background `call.sh` task to finish: it unloads the virtual sinks and restores the audio devices.
 - On Windows the script restores the default devices itself; if they are still the
-  virtual cables, run `windows/call.sh restore`.
+  virtual cables, run `windows/call.sh restore`. On a Mac, if they are still BlackHole,
+  run `macos/call.sh restore`.
 - Linux check: `pactl list short sinks | grep -c claude_` prints `0`, and `pactl get-default-source`
   is the normal microphone, not `claude_ear.monitor`.
 - If voice mode is still on (it keeps using the speakers and microphone), run `/voice hangup`.
